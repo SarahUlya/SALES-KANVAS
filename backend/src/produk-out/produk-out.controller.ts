@@ -4,18 +4,14 @@ import {
   Get,
   Post,
   Body,
-  Patch,
   Param,
   ParseIntPipe,
-  Query,
+  Patch,
   UseGuards,
   Ip,
 } from '@nestjs/common';
 import { ProdukOutService } from './produk-out.service';
-import {
-  CreateProdukOutDto,
-  UpdateProdukOutDto,
-} from './dto/create-produk-out.dto';
+import { CreateProdukOutDto } from './dto/create-produk-out.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permission.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
@@ -39,6 +35,13 @@ export class ProdukOutController {
     return this.produkOutService.create(dto, user.id_user, ip);
   }
 
+  @Patch(':id/cancel')
+  @RequirePermission('produk-out:cancel')
+  @ResponseMessage('Produk Out cancelled successfully')
+  cancel(@Param('id', ParseIntPipe) id: number) {
+    return this.produkOutService.cancel(id);
+  }
+
 
   @Get()
   @RequirePermission('produk-out:read')
@@ -52,17 +55,5 @@ export class ProdukOutController {
   @ResponseMessage('Detail Produk Out')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.produkOutService.findOne(id);
-  }
-
-  @Patch(':id')
-  @RequirePermission('produk-out:write')
-  @ResponseMessage('Produk Out updated successfully')
-  update(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateProdukOutDto,
-    @CurrentUser() user: AuthenticatedUser,
-    @Ip() ip: string,
-  ) {
-    return this.produkOutService.update(id, dto, user.id_user, ip);
   }
 }

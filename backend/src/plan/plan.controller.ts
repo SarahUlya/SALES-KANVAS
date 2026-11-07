@@ -55,7 +55,7 @@ export class PlanController {
   }
 
   @Patch(':id/update-status')
-  @RequirePermission('plan:write')
+  @RequirePermission('plan:approve', 'plan:cancel')
   @ResponseMessage('Plan status updated successfully')
   updateStatus(
     @Param('id', ParseIntPipe) id: number,
@@ -63,7 +63,7 @@ export class PlanController {
     @CurrentUser() user: AuthenticatedUser,
     @Ip() ip: string,
   ) {
-    return this.planService.updateStatus(id, dto, user.id_user, ip);
+    return this.planService.updateStatus(id, dto, user, ip);
   }
 
   // PATCH :id = REVISI: plan lama dibatalkan, dibuat plan baru (revision+1).

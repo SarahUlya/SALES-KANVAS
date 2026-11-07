@@ -1,0 +1,377 @@
+import {
+  BadRequestException,
+  ExecutionContext,
+  ForbiddenException,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { PrismaService } from '../prisma/prisma.service';
+import {
+  PERMISSIONS_KEY,
+} from '../common/decorators/require-permission.decorator';
+import { PermissionsGuard } from '../common/guards/permission.guard';
+import { ProdukOutController } from './produk-out.controller';
+import { ProdukOutService } from './produk-out.service';
+
+type CancellationTransaction = {
+  rencanaKanvas: {
+    findUnique: jest.Mock;
+  };
+  produkOut: {
+    findUnique: jest.Mock;
+    create: jest.Mock;
+    updateMany: jest.Mock;
+    findUniqueOrThrow: jest.Mock;
+  };
+  stokGudang: {
+    findMany: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  mutasiBatch: {
+    create: jest.Mock;
+  };
+  kasbonProduk: {
+    findUnique: jest.Mock;
+    updateMany: jest.Mock;
+  };
+};
+
+const makeProdukOut = (overrides = {}) => ({
+  id_produk_out: 7,
+  id_gudang: 3,
+  status: 'DRAFT',
+  id_kasbon_produk: null,
+  detailProdukOut: [
+    { id_detail_out: 1, id_produk: 11, id_batch: 21, qty: 2 },
+  ],
+  kasbonProduk: null,
+  ...overrides,
+});
+
+describe('ProdukOut cancellation', () => {
+  let service: ProdukOutService;
+  let tx: CancellationTransaction;
+  let transaction: jest.Mock;
+  let rollback: jest.Mock;
+  let produkOutRecord: ReturnType<typeof makeProdukOut>;
+
+  beforeEach(() => {
+    produkOutRecord = makeProdukOut();
+    tx = {
+      rencanaKanvas: {
+        findUnique: jest.fn().mockResolvedValue({
+          id_rencana: 4,
+          status: 'DISETUJUI',
+        }),
+      },
+      produkOut: {
+        findUnique: jest.fn().mockImplementation(async ({ where }) =>
+          where.id_kasbon_produk === undefined ? produkOutRecord : null,
+        ),
+        create: jest.fn().mockResolvedValue({ id_produk_out: 7 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockImplementation(async () => ({
+          ...produkOutRecord,
+          status: 'BATAL',
+        })),
+      },
+      stokGudang: {
+        findMany: jest.fn().mockResolvedValue([
+          { id_batch: 21, stok: 5, batch: { id_produk: 11 } },
+        ]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      mutasiBatch: {
+        create: jest.fn().mockResolvedValue({}),
+      },
+      kasbonProduk: {
+        findUnique: jest.fn().mockResolvedValue({
+          id_kasbon_produk: 9,
+          id_rencana: 4,
+          status: 'DRAFT',
+          detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    rollback = jest.fn();
+    transaction = jest.fn(
+      async (callback: (client: CancellationTransaction) => Promise<unknown>) => {
+        try {
+          return await callback(tx);
+        } catch (error) {
+          rollback();
+          throw error;
+        }
+      },
+    );
+    service = new ProdukOutService({
+      $transaction: transaction,
+    } as unknown as PrismaService);
+  });
+
+  it('cancels a Produk Out without Kasbon and returns its stock', async () => {
+    await service.cancel(7);
+
+    expect(tx.produkOut.findUnique).toHaveBeenCalledWith({
+      where: { id_produk_out: 7 },
+      include: { detailProdukOut: true, kasbonProduk: true },
+    });
+    expect(tx.produkOut.updateMany).toHaveBeenCalledWith({
+      where: { id_produk_out: 7, status: 'DRAFT' },
+      data: { status: 'BATAL' },
+    });
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: { id_batch: 21, id_gudang: 3 },
+      data: { stok: { increment: 2 } },
+    });
+    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
+    expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the Produk Out reference on mutations from the general create path', async () => {
+    await service.create(
+      {
+        id_rencana: 4,
+        id_gudang: 3,
+        tanggal: '2026-11-01',
+        detailProdukOut: [{ id_produk: 11, qty: 2 }],
+      },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_batch: 21,
+        id_produk_out: 7,
+        stok_masuk: 0,
+        stok_keluar: 2,
+      }),
+    });
+  });
+
+  it('processes a DRAFT Kasbon without approval and records stock mutations', async () => {
+    tx.stokGudang.findMany.mockResolvedValue([
+      { id_batch: 21, stok: 1, batch: { id_produk: 11 } },
+      { id_batch: 22, stok: 3, batch: { id_produk: 11 } },
+    ]);
+
+    await service.createFromKasbon(9, 3);
+
+    expect(tx.rencanaKanvas.findUnique).toHaveBeenCalledWith({
+      where: { id_rencana: 4 },
+      select: { id_rencana: true, status: true },
+    });
+    expect(tx.stokGudang.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [
+          { batch: { expired_date: 'asc' } },
+          { id_batch: 'asc' },
+        ],
+      }),
+    );
+    expect(tx.produkOut.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          detailProdukOut: {
+            create: [
+              { id_produk: 11, id_batch: 21, qty: 1 },
+              { id_produk: 11, id_batch: 22, qty: 1 },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(tx.stokGudang.updateMany).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: { id_batch: 21, id_gudang: 3, stok: { gte: 1 } },
+        data: { stok: { decrement: 1 } },
+      }),
+    );
+    expect(tx.stokGudang.updateMany).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { id_batch: 22, id_gudang: 3, stok: { gte: 1 } },
+        data: { stok: { decrement: 1 } },
+      }),
+    );
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_batch: 21,
+        id_produk_out: 7,
+        stok_masuk: 0,
+        stok_keluar: 1,
+      }),
+    });
+    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_kasbon_produk: 9, status: 'DRAFT' },
+      data: { status: 'ONLOADING' },
+    });
+  });
+
+  it('rejects a Kasbon with a legacy DISETUJUI status without processing it', async () => {
+    tx.kasbonProduk.findUnique.mockResolvedValue({
+      id_kasbon_produk: 9,
+      id_rencana: 4,
+      status: 'DISETUJUI',
+      detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
+    });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'berstatus DRAFT',
+    );
+
+    expect(tx.rencanaKanvas.findUnique).not.toHaveBeenCalled();
+    expect(tx.stokGudang.findMany).not.toHaveBeenCalled();
+    expect(tx.produkOut.create).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('does not process a DRAFT Kasbon when its Plan is not approved', async () => {
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 4,
+      status: 'DRAFT',
+    });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'Plan harus berstatus DISETUJUI',
+    );
+
+    expect(tx.stokGudang.findMany).not.toHaveBeenCalled();
+    expect(tx.produkOut.create).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('cancels the Kasbon linked to a Produk Out', async () => {
+    produkOutRecord = makeProdukOut({
+      id_kasbon_produk: 9,
+      kasbonProduk: { id_kasbon_produk: 9, status: 'ONLOADING' },
+    });
+
+    await service.cancel(7);
+
+    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_kasbon_produk: 9, status: 'ONLOADING' },
+      data: { status: 'BATAL' },
+    });
+  });
+
+  it('returns stock and records an inbound mutation for every source batch', async () => {
+    produkOutRecord = makeProdukOut({
+      detailProdukOut: [
+        { id_detail_out: 1, id_produk: 11, id_batch: 21, qty: 2 },
+        { id_detail_out: 2, id_produk: 11, id_batch: 22, qty: 5 },
+      ],
+    });
+
+    await service.cancel(7);
+
+    expect(tx.stokGudang.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id_batch: 21, id_gudang: 3 },
+      data: { stok: { increment: 2 } },
+    });
+    expect(tx.stokGudang.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id_batch: 22, id_gudang: 3 },
+      data: { stok: { increment: 5 } },
+    });
+    expect(tx.mutasiBatch.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({
+        id_produk: 11,
+        id_gudang: 3,
+        id_batch: 21,
+        id_produk_out: 7,
+        stok_masuk: 2,
+        stok_keluar: 0,
+        keterangan: 'Pembatalan Produk Out #7',
+      }),
+    });
+    expect(tx.mutasiBatch.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({
+        id_batch: 22,
+        id_produk_out: 7,
+        stok_masuk: 5,
+        stok_keluar: 0,
+      }),
+    });
+  });
+
+  it('rejects repeated cancellation before changing stock or creating mutations', async () => {
+    produkOutRecord = makeProdukOut({ status: 'BATAL' });
+
+    await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
+
+    expect(tx.produkOut.updateMany).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects when the conditional status update loses a race', async () => {
+    tx.produkOut.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
+
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the transaction when a stock update fails', async () => {
+    tx.stokGudang.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the transaction when mutation creation fails', async () => {
+    const failure = new Error('mutation insert failed');
+    tx.mutasiBatch.create.mockRejectedValue(failure);
+
+    await expect(service.cancel(7)).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back the transaction when Kasbon cancellation fails', async () => {
+    produkOutRecord = makeProdukOut({ id_kasbon_produk: 9 });
+    tx.kasbonProduk.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(tx.produkOut.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiBatch.create).toHaveBeenCalledTimes(1);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects cancellation for a user without the Gudang permission', () => {
+    const reflector = {
+      getAllAndOverride: jest.fn((key: string) =>
+        key === PERMISSIONS_KEY ? ['produk-out:cancel'] : undefined,
+      ),
+    } as unknown as Reflector;
+    const guard = new PermissionsGuard(reflector);
+    const user = { role: { name: 'Sales' }, permissions: ['produk-out:read'] };
+    const context = {
+      getHandler: jest.fn(),
+      getClass: jest.fn(),
+      switchToHttp: () => ({ getRequest: () => ({ user }) }),
+    } as unknown as ExecutionContext;
+
+    expect(() => guard.canActivate(context)).toThrow(ForbiddenException);
+    expect(
+      Reflect.getMetadata(
+        PERMISSIONS_KEY,
+        ProdukOutController.prototype.cancel,
+      ),
+    ).toEqual(['produk-out:cancel']);
+  });
+});

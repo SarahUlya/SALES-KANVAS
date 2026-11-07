@@ -16,12 +16,14 @@ const prisma = new PrismaClient({
 const existingRolePermissions = [
   "plan:read",
   "plan:write",
+  "plan:approve",
   "produk:read",
   "produk:write",
 ];
 
 const permissionNames = [
   ...existingRolePermissions,
+  "plan:cancel",
   "vehicle:read",
   "vehicle:write",
   "produk-harga:read",
@@ -36,6 +38,34 @@ const permissionNames = [
   "gudang:write",
   "employee:read",
   "employee:write",
+  "kasbon-produk:read",
+  "kasbon-produk:write",
+  "kasbon-produk:approve",
+  "kasbon-produk:onloading",
+  "kasbon-operasional:read",
+  "kasbon-operasional:write",
+  "kasbon:read",
+  "kasbon:write",
+  "kasbon:terpadu:create",
+  "role:manage",
+  "produk-in:read",
+  "produk-in:write",
+  "produk-out:read",
+  "produk-out:write",
+  "produk-out:cancel",
+  "batch-produk:read",
+  "batch-produk:write",
+  "mutasi-batch:read",
+  "mutasi-batch:write",
+  "invoice:read",
+  "invoice:write",
+  "retur:read",
+  "retur:write",
+  "kartu-piutang:read",
+  "kartu-piutang:write",
+  "pembayaran-invoice:read",
+  "pembayaran-invoice:write",
+  "kasbon-material-type:write",
 ];
 
 async function main() {
@@ -60,6 +90,21 @@ async function main() {
     where: { name: "Sales" },
     update: {},
     create: { name: "Sales" },
+  });
+  const gudangRole = await prisma.role.upsert({
+    where: { name: "Gudang" },
+    update: {},
+    create: { name: "Gudang" },
+  });
+  await prisma.role.upsert({
+    where: { name: "Supervisor" },
+    update: {},
+    create: { name: "Supervisor" },
+  });
+  await prisma.role.upsert({
+    where: { name: "Keuangan" },
+    update: {},
+    create: { name: "Keuangan" },
   });
 
   const permissions = [];
@@ -88,6 +133,23 @@ async function main() {
       "plan:read",
       "plan:write",
       "produk:read",
+    ],
+    Supervisor: [
+      "plan:read",
+      "plan:approve",
+      "plan:cancel",
+      "produk:read",
+      "kasbon-produk:read",
+      "kasbon-operasional:read",
+      "kasbon:terpadu:create",
+    ],
+    Gudang: [
+      "gudang:read",
+      "produk-out:read",
+      "kasbon-produk:read",
+      "kasbon-produk:write",
+      "kasbon-produk:onloading",
+      "produk-out:cancel",
     ],
   };
 

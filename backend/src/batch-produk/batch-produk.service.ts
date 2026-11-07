@@ -18,9 +18,7 @@ export class BatchProdukService {
       data: {
         id_produk: dto.id_produk,
         kode_batch: dto.kode_batch,
-        expired_date: dto.expired_date
-          ? new Date(dto.expired_date)
-          : null,
+        expired_date: new Date(dto.expired_date),
         stok: dto.stok,
       },
       include: {
@@ -34,6 +32,17 @@ export class BatchProdukService {
       orderBy: { id_batch: 'desc' },
       include: {
         produk: true,
+      },
+    });
+  }
+
+  async findStokGudang(id_gudang: number) {
+    return this.prisma.stokGudang.findMany({
+      where: { id_gudang },
+      select: {
+        id_batch: true,
+        id_gudang: true,
+        stok: true,
       },
     });
   }
@@ -64,9 +73,7 @@ export class BatchProdukService {
           kode_batch: dto.kode_batch,
         }),
         ...(dto.expired_date !== undefined && {
-          expired_date: dto.expired_date
-            ? new Date(dto.expired_date)
-            : null,
+          expired_date: new Date(dto.expired_date),
         }),
         ...(dto.stok !== undefined && {
           stok: dto.stok,

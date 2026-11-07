@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AUTH_ONLY_KEY } from '../decorators/authenticated.decorator';
-import { PERMISSIONS_KEY } from '../decorators/require-permission.decorator';
+import {
+  ALL_PERMISSIONS_KEY,
+  PERMISSIONS_KEY,
+} from '../decorators/require-permission.decorator';
 import { AuthenticatedUser } from '../interfaces/authenticated-user.interface';
 
 /**
@@ -24,12 +27,20 @@ export class PermissionsGuard implements CanActivate {
       PERMISSIONS_KEY,
       [context.getHandler(), context.getClass()],
     );
+    const allRequiredPermissions = this.reflector.getAllAndOverride<string[]>(
+      ALL_PERMISSIONS_KEY,
+      [context.getHandler(), context.getClass()],
+    );
     const authOnly = this.reflector.getAllAndOverride<boolean>(
       AUTH_ONLY_KEY,
       [context.getHandler(), context.getClass()],
     );
 
-    if (!requiredPermissions?.length && !authOnly) {
+    if (
+      !requiredPermissions?.length &&
+      !allRequiredPermissions?.length &&
+      !authOnly
+    ) {
       throw new ForbiddenException(
         'Endpoint ini belum diberi @RequirePermission atau @Authenticated',
       );
@@ -42,7 +53,7 @@ export class PermissionsGuard implements CanActivate {
       throw new ForbiddenException('User not authenticated');
     }
 
-    if (!requiredPermissions?.length) {
+    if (!requiredPermissions?.length && !allRequiredPermissions?.length) {
       return true; // @Authenticated() saja — cukup login
     }
 
@@ -51,13 +62,23 @@ export class PermissionsGuard implements CanActivate {
     }
 
     const userPermissions = this.extractUserPermissions(user);
-    const hasPermission = requiredPermissions.some((required) =>
+    const hasAllPermissions = (allRequiredPermissions ?? []).every((required) =>
+      this.matchesPermission(required, userPermissions),
+    );
+    const hasAnyPermission = (requiredPermissions ?? []).some((required) =>
       this.matchesPermission(required, userPermissions),
     );
 
-    if (!hasPermission) {
+    if (
+      !hasAllPermissions ||
+      ((requiredPermissions?.length ?? 0) > 0 && !hasAnyPermission)
+    ) {
+      const required = [
+        ...(allRequiredPermissions ?? []),
+        ...(requiredPermissions ?? []),
+      ];
       throw new ForbiddenException(
-        `Required permissions: ${requiredPermissions.join(', ')}`,
+        `Required permissions: ${required.join(', ')}`,
       );
     }
 

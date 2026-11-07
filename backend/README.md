@@ -93,12 +93,3 @@ Semua di bawah prefix `/api`, semuanya butuh Bearer token.
 | `/master/product`              | login             | `product:write`              | `product:write`              |
 | `/master/vehicle`              | login             | `vehicle:write`              | `vehicle:write`              |
 | `/master/kasbon-material-type` | login             | `kasbon-material-type:write` | `kasbon-material-type:write` |
-
-
-sales : password, 
-admin : admin123, 
-superadmin : super123,
-supervisior : visior123, 
-kasir : kasir123
-sarah : sarahsam
-sales02 : sales123

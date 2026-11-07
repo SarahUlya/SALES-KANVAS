@@ -6,6 +6,26 @@ datasource db {
   provider = "postgresql"
 }
 
+enum StatusKasbon {
+  DRAFT
+  DISETUJUI
+  BATAL
+  REVISI
+  ONLOADING
+}
+
+enum SourceTypeProdukIn {
+  PRODUKSI
+  SALES_KANVAS
+  TOKO
+}
+
+enum SourceTypeProdukOut {
+  TOKO
+  SALES_COUNTER
+  SALES_KANVAS
+}
+
 // ===== USER & KARYAWAN =====
 
 model User {
@@ -136,7 +156,7 @@ model RencanaKanvas {
   id_kendaraan Int
   id_wilayah   Int
   tanggal      DateTime @db.Date
-  status       String   @db.VarChar(20)
+  status String @db.VarChar(20)
 
   karyawan      Karyawan              @relation(fields: [id_karyawan], references: [id_karyawan])
   kendaraan     Kendaraan             @relation(fields: [id_kendaraan], references: [id_kendaraan])
@@ -144,6 +164,8 @@ model RencanaKanvas {
   detailRencana DetailRencanaKanvas[]
   produkOut     ProdukOut[]
   invoiceOutlet InvoiceOutlet[]
+  kasbonProduk      KasbonProduk?
+  kasbonOperasional KasbonOperasional?
 
   @@map("rencana_kanvas")
 }
@@ -168,11 +190,16 @@ model KasbonProduk {
   id_kasbon_produk Int      @id @default(autoincrement())
   id_karyawan      Int
   tanggal          DateTime @db.Date
-  status           String   @db.VarChar(20)
+  status StatusKasbon @default(DRAFT)
   keterangan       String?  @db.VarChar(255)
 
   karyawan           Karyawan             @relation(fields: [id_karyawan], references: [id_karyawan])
   detailKasbonProduk DetailKasbonProduk[]
+
+  id_rencana Int? @unique
+  produkOut ProdukOut?
+
+  rencanaKanvas RencanaKanvas? @relation(fields: [id_rencana], references: [id_rencana])
 
   @@map("kasbon_produk")
 }
@@ -199,9 +226,13 @@ model KasbonOperasional {
   tanggal               DateTime @db.Date
   jumlah                Decimal  @db.Decimal(14, 2)
   keterangan            String?  @db.VarChar(255)
-  status                String   @db.VarChar(20)
+  status StatusKasbon @default(DRAFT)
 
   karyawan Karyawan @relation(fields: [id_karyawan], references: [id_karyawan])
+
+  id_rencana Int? @unique
+
+  rencanaKanvas RencanaKanvas? @relation(fields: [id_rencana], references: [id_rencana])
 
   @@map("kasbon_operasional")
 }
@@ -214,10 +245,15 @@ model ProdukOut {
   id_gudang     Int
   tanggal       DateTime @db.Date
   status        String   @db.VarChar(20)
+  source_type   SourceTypeProdukOut?
+
+  id_kasbon_produk Int? @unique
 
   rencanaKanvas   RencanaKanvas     @relation(fields: [id_rencana], references: [id_rencana])
   gudang          Gudang            @relation(fields: [id_gudang], references: [id_gudang])
   detailProdukOut DetailProdukOut[]
+  kasbonProduk KasbonProduk? @relation(fields: [id_kasbon_produk], references: [id_kasbon_produk])
+  mutasiBatch MutasiBatch[]
 
   @@map("produk_out")
 }
@@ -259,6 +295,7 @@ model ProdukIn {
   id_gudang       Int
   tanggal         DateTime @db.Date
   jenis_transaksi String   @db.VarChar(30)
+  source_type     SourceTypeProdukIn?
   keterangan      String?  @db.VarChar(255)
 
   gudang         Gudang           @relation(fields: [id_gudang], references: [id_gudang])
@@ -290,6 +327,7 @@ model MutasiBatch {
   id_produk   Int
   id_gudang   Int
   id_batch    Int
+  id_produk_out Int?
   tanggal     DateTime @db.Date
   stok_masuk  Int
   stok_keluar Int
@@ -298,6 +336,9 @@ model MutasiBatch {
   produk Produk      @relation(fields: [id_produk], references: [id_produk])
   gudang Gudang      @relation(fields: [id_gudang], references: [id_gudang])
   batch  BatchProduk @relation(fields: [id_batch], references: [id_batch])
+  produkOut ProdukOut? @relation(fields: [id_produk_out], references: [id_produk_out])
+
+  @@index([id_produk_out])
 
   @@map("mutasi_batch")
 }
@@ -409,7 +450,7 @@ model BatchProduk {
   id_batch     Int       @id @default(autoincrement())
   id_produk    Int
   kode_batch   String?   @db.VarChar(50)
-  expired_date DateTime? @db.Date
+  expired_date DateTime @db.Date
   stok         Int
 
   produk                   Produk                     @relation(fields: [id_produk], references: [id_produk])

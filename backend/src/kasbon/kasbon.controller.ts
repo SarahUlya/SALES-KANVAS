@@ -1,43 +1,61 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  ParseIntPipe,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+  Req,
+} from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { Authenticated } from '../common/decorators/authenticated.decorator';
 import { PermissionsGuard } from '../common/guards/permission.guard';
+import {
+  RequirePermission,
+} from '../common/decorators/require-permission.decorator';
+import { ResponseMessage } from '../common/decorators/response-message.decorator';
 import { KasbonService } from './kasbon.service';
-import { CreateKasbonDto } from './dto/create-kasbon.dto';
+import { CreateKasbonTerpaduDto } from './dto/create-kasbon-terpadu.dto';
 import { UpdateKasbonDto } from './dto/update-kasbon.dto';
+import type { Request } from 'express';
+import type { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 
 @Controller('kasbon')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class KasbonController {
-  constructor(private readonly kasbonService: KasbonService) {}
+  constructor(private readonly kasbonService: KasbonService) { }
 
-  @Post()
-  @Authenticated()
-  create(@Body() createKasbonDto: CreateKasbonDto) {
-    return this.kasbonService.create(createKasbonDto);
+  @Post('terpadu')
+  @RequirePermission('kasbon:terpadu:create')
+  @ResponseMessage('Kasbon terpadu created successfully')
+  createTerpadu(
+    @Body() dto: CreateKasbonTerpaduDto,
+    @Req() req: Request & { user: AuthenticatedUser },
+  ) {
+    return this.kasbonService.createTerpadu(dto, req.user);
   }
 
   @Get()
-  @Authenticated()
+  @RequirePermission('kasbon-operasional:read')
   findAll() {
     return this.kasbonService.findAll();
   }
 
   @Get(':id')
-  @Authenticated()
-  findOne(@Param('id') id: string) {
-    return this.kasbonService.findOne(+id);
+  @RequirePermission('kasbon-operasional:read')
+  findOne(@Param('id', ParseIntPipe) id: number) {
+    return this.kasbonService.findOne(id);
   }
 
   @Patch(':id')
-  @Authenticated()
-  update(@Param('id') id: string, @Body() updateKasbonDto: UpdateKasbonDto) {
-    return this.kasbonService.update(+id, updateKasbonDto);
+  @RequirePermission('kasbon-operasional:write')
+  update(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() updateKasbonDto: UpdateKasbonDto,
+  ) {
+    return this.kasbonService.update(id, updateKasbonDto);
   }
 
-  @Delete(':id')
-  @Authenticated()
-  remove(@Param('id') id: string) {
-    return this.kasbonService.remove(+id);
-  }
 }

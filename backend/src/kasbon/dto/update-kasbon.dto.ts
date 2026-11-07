@@ -1,6 +1,10 @@
-import { PartialType } from '@nestjs/mapped-types';
-import { CreateKasbonDto } from './create-kasbon.dto';
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
 
-export class UpdateKasbonDto extends PartialType(
-  CreateKasbonDto,
-) {}
+export const UpdateKasbonSchema = z.object({
+  tanggal: z.iso.date().optional(),
+  jumlah: z.number().nonnegative().optional(),
+  keterangan: z.string().max(255).optional(),
+}).strict();
+
+export class UpdateKasbonDto extends createZodDto(UpdateKasbonSchema) { }

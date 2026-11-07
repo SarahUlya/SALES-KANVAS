@@ -1,6 +1,8 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { KasbonController } from './kasbon.controller';
 import { KasbonService } from './kasbon.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { PERMISSIONS_KEY } from '../common/decorators/require-permission.decorator';
 
 describe('KasbonController', () => {
   let controller: KasbonController;
@@ -8,7 +10,13 @@ describe('KasbonController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [KasbonController],
-      providers: [KasbonService],
+      providers: [
+        KasbonService,
+        {
+          provide: PrismaService,
+          useValue: {},
+        },
+      ],
     }).compile();
 
     controller = module.get<KasbonController>(KasbonController);
@@ -16,5 +24,20 @@ describe('KasbonController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  it('requires the integrated Kasbon creation permission', () => {
+    expect(
+      Reflect.getMetadata(
+        PERMISSIONS_KEY,
+        KasbonController.prototype.createTerpadu,
+      ),
+    ).toEqual(['kasbon:terpadu:create']);
+  });
+
+  it('requires the configured operational Kasbon write permission for updates', () => {
+    expect(
+      Reflect.getMetadata(PERMISSIONS_KEY, KasbonController.prototype.update),
+    ).toEqual(['kasbon-operasional:write']);
   });
 });

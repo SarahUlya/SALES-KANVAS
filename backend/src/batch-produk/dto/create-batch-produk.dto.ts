@@ -5,7 +5,7 @@ import { createZodDto } from 'nestjs-zod';
 const batchProdukSchema = z.object({
   id_produk: z.number().int().positive(),
   kode_batch: z.string().optional().nullable(),
-  expired_date: z.string().optional().nullable(),
+  expired_date: z.iso.date(),
   stok: z.number().int().min(0),
 }).strict();
 

@@ -9,4 +9,3 @@ export interface AuthenticatedUser {
   } | null;
   permissions: string[];
 }
-

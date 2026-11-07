@@ -40,6 +40,15 @@ export class BatchProdukController {
     return this.batchProdukService.findAll();
   }
 
+  @Get('stok-gudang/:id_gudang')
+  @RequirePermission('batch-produk:read')
+  @ResponseMessage('List Stok Gudang per Batch')
+  findStokGudang(
+    @Param('id_gudang', ParseIntPipe) id_gudang: number,
+  ) {
+    return this.batchProdukService.findStokGudang(id_gudang);
+  }
+
   @Get(':id')
   @RequirePermission('batch-produk:read')
   @ResponseMessage('Detail Batch Produk')

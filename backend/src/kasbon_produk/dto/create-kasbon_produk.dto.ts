@@ -4,8 +4,8 @@ import { z } from 'zod';
 
 export const CreateKasbonProdukSchema = z.object({
   id_karyawan: z.number().int().positive(),
+  id_rencana: z.number().int().positive(),
   tanggal: z.iso.date(),
-  status: z.string().max(20),
   keterangan: z.string().max(255).optional(),
   detailKasbonProduk: z.array(
     z.object({
