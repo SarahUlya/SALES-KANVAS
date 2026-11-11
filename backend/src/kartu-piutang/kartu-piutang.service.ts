@@ -1,5 +1,6 @@
 
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -20,6 +21,12 @@ export class KartuPiutangOutletService {
 
     if (!invoice) {
       throw new NotFoundException('Invoice tidak ditemukan');
+    }
+
+    if (invoice.status === 'SAMPLE') {
+      throw new BadRequestException(
+        'Invoice SAMPLE tidak dapat digunakan untuk membuat piutang',
+      );
     }
 
     const outlet = await this.prisma.outlet.findUnique({
@@ -80,16 +87,20 @@ export class KartuPiutangOutletService {
     id: number,
     dto: UpdateKartuPiutangOutletDto,
   ) {
-    await this.findOne(id);
+    const existing = await this.findOne(id);
+    const invoiceId = dto.id_invoice ?? existing.id_invoice;
+    const invoice = await this.prisma.invoiceOutlet.findUnique({
+      where: { id_invoice: invoiceId },
+    });
 
-    if (dto.id_invoice !== undefined) {
-      const invoice = await this.prisma.invoiceOutlet.findUnique({
-        where: { id_invoice: dto.id_invoice },
-      });
+    if (!invoice) {
+      throw new NotFoundException('Invoice tidak ditemukan');
+    }
 
-      if (!invoice) {
-        throw new NotFoundException('Invoice tidak ditemukan');
-      }
+    if (invoice.status === 'SAMPLE') {
+      throw new BadRequestException(
+        'Invoice SAMPLE tidak dapat digunakan untuk membuat piutang',
+      );
     }
 
     if (dto.id_outlet !== undefined) {

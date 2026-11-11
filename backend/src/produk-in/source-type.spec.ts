@@ -46,7 +46,18 @@ describe('ProdukIn source_type', () => {
   });
 
   it('passes source_type to Prisma when creating', async () => {
-    const create = jest.fn().mockResolvedValue({ id_produk_in: 1 });
+    const create = jest.fn().mockResolvedValue({
+      id_produk_in: 1,
+      detailProdukIn: [
+        {
+          id_detail_in: 1,
+          id_produk: 1,
+          id_batch: 1,
+          id_detail_out: null,
+          qty: 1,
+        },
+      ],
+    });
     const transaction = {
       batchProduk: {
         findUnique: jest.fn().mockResolvedValue({
@@ -81,9 +92,14 @@ describe('ProdukIn source_type', () => {
     const update = jest.fn().mockResolvedValue({ id_produk_in: 1 });
     const prisma = {
       produkIn: {
-        findUnique: jest.fn().mockResolvedValue({ id_produk_in: 1 }),
+        findUnique: jest.fn().mockResolvedValue({
+          id_produk_in: 1,
+          id_gudang: 1,
+          detailProdukIn: [],
+        }),
         update,
       },
+      stokGudang: { findUnique: jest.fn().mockResolvedValue(null) },
     } as unknown as PrismaService;
     const service = new ProdukInService(prisma);
 
@@ -97,9 +113,14 @@ describe('ProdukIn source_type', () => {
     const update = jest.fn().mockResolvedValue({ id_produk_in: 1 });
     const prisma = {
       produkIn: {
-        findUnique: jest.fn().mockResolvedValue({ id_produk_in: 1 }),
+        findUnique: jest.fn().mockResolvedValue({
+          id_produk_in: 1,
+          id_gudang: 1,
+          detailProdukIn: [],
+        }),
         update,
       },
+      stokGudang: { findUnique: jest.fn().mockResolvedValue(null) },
     } as unknown as PrismaService;
     const service = new ProdukInService(prisma);
 

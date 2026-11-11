@@ -8,7 +8,16 @@ describe('InvoiceController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [InvoiceController],
-      providers: [InvoiceService],
+      providers: [
+        {
+          provide: InvoiceService,
+          useValue: {
+            create: jest.fn(),
+            findAll: jest.fn(),
+            findOne: jest.fn(),
+          },
+        },
+      ],
     }).compile();
 
     controller = module.get<InvoiceController>(InvoiceController);
@@ -16,5 +25,10 @@ describe('InvoiceController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
+  });
+
+  it('does not expose invoice edit or delete handlers', () => {
+    expect(Reflect.get(controller, 'update')).toBeUndefined();
+    expect(Reflect.get(controller, 'remove')).toBeUndefined();
   });
 });

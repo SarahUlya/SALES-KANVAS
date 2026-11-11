@@ -8,15 +8,33 @@ type MockTransaction = {
     findUnique: jest.Mock;
     updateMany: jest.Mock;
   };
+  detailProdukOut: {
+    findMany: jest.Mock;
+  };
+  detailProdukIn: {
+    aggregate: jest.Mock;
+  };
   produkIn: {
     create: jest.Mock;
+    findUnique: jest.Mock;
+    update: jest.Mock;
   };
   stokGudang: {
+    findUnique: jest.Mock;
     upsert: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  stokSales: {
+    updateMany: jest.Mock;
   };
   mutasiBatch: {
     create: jest.Mock;
+    findMany: jest.Mock;
   };
+  mutasiStokSales: {
+    create: jest.Mock;
+  };
+  $queryRaw: jest.Mock;
 };
 
 const makeTransaction = (): MockTransaction => ({
@@ -24,24 +42,128 @@ const makeTransaction = (): MockTransaction => ({
     findUnique: jest.fn(),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
+  detailProdukOut: {
+    findMany: jest.fn().mockResolvedValue([]),
+  },
+  detailProdukIn: {
+    aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 0 } }),
+  },
   produkIn: {
-    create: jest.fn().mockResolvedValue({ id_produk_in: 100 }),
+    create: jest
+      .fn()
+      .mockImplementation(
+        ({
+          data,
+        }: {
+          data: {
+            detailProdukIn: {
+              create: Array<{
+                id_produk: number;
+                id_batch: number;
+                id_detail_out?: number;
+                qty: number;
+              }>;
+            };
+          };
+        }) =>
+          Promise.resolve({
+            id_produk_in: 100,
+            detailProdukIn: data.detailProdukIn.create.map((detail, index) => ({
+              id_detail_in: 200 + index,
+              id_produk_in: 100,
+              id_detail_out: detail.id_detail_out ?? null,
+              ...detail,
+            })),
+          }),
+      ),
+    findUnique: jest.fn().mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      tanggal: new Date('2026-11-11'),
+      source_type: 'PRODUKSI',
+      status: 'POSTED',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 10,
+          id_batch: 11,
+          qty: 5,
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+        },
+      ],
+    }),
+    update: jest.fn().mockResolvedValue({ id_produk_in: 7 }),
   },
   stokGudang: {
+    findUnique: jest.fn().mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      source_type: 'PRODUKSI',
+      status: 'POSTED',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 10,
+          id_batch: 11,
+          qty: 5,
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+        },
+      ],
+    }),
     upsert: jest.fn().mockResolvedValue({}),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  },
+  stokSales: {
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
   mutasiBatch: {
     create: jest.fn().mockResolvedValue({}),
+    findMany: jest.fn().mockResolvedValue([]),
   },
+  mutasiStokSales: {
+    create: jest.fn().mockResolvedValue({}),
+  },
+  $queryRaw: jest.fn().mockResolvedValue([]),
 });
 
 const makeDto = (
   detailProdukIn: CreateProdukInDto['detailProdukIn'],
+  source_type?: CreateProdukInDto['source_type'],
 ): CreateProdukInDto => ({
   id_gudang: 1,
   tanggal: '2026-10-26',
   jenis_transaksi: 'STOCK_IN',
+  source_type,
   detailProdukIn,
+});
+
+const makeKanvasSource = (overrides = {}) => ({
+  id_detail_out: 77,
+  id_produk: 1,
+  id_batch: 10,
+  qty: 5,
+  produkOut: {
+    id_rencana: 9,
+    source_type: 'SALES_KANVAS',
+    status: 'DRAFT',
+  },
+  ...overrides,
 });
 
 describe('ProdukInService', () => {
@@ -49,6 +171,7 @@ describe('ProdukInService', () => {
   let tx: MockTransaction;
   let transaction: jest.Mock;
   let findProdukIn: jest.Mock;
+  let deleteProdukIn: jest.Mock;
   let updateProdukIn: jest.Mock;
 
   beforeEach(() => {
@@ -65,36 +188,47 @@ describe('ProdukInService', () => {
       (callback: (client: MockTransaction) => Promise<unknown>) =>
         callback(tx),
     );
-    findProdukIn = jest.fn().mockResolvedValue({ id_produk_in: 7 });
+    findProdukIn = jest.fn().mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      detailProdukIn: [],
+    });
     updateProdukIn = jest.fn().mockResolvedValue({ id_produk_in: 7 });
+    deleteProdukIn = jest.fn().mockResolvedValue({ id_produk_in: 7 });
 
     const prisma = {
       $transaction: transaction,
+      stokGudang: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       produkIn: {
         findUnique: findProdukIn,
         update: updateProdukIn,
+        delete: deleteProdukIn,
       },
     };
     service = new ProdukInService(prisma as unknown as PrismaService);
   });
 
-  it('rejects duplicate batch details whose combined quantity exceeds stock', async () => {
-    await expect(
-      service.create(
-        makeDto([
-          { id_produk: 1, id_batch: 10, qty: 3 },
-          { id_produk: 1, id_batch: 10, qty: 3 },
-        ]),
-      ),
-    ).rejects.toThrow('Tersedia 5, diminta 6');
 
-    expect(tx.produkIn.create).not.toHaveBeenCalled();
-    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
-    expect(tx.stokGudang.upsert).not.toHaveBeenCalled();
-    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  it('increments batch stock even when incoming quantity exceeds current stock', async () => {
+    await service.create(
+      makeDto([
+        { id_produk: 1, id_batch: 10, qty: 3 },
+        { id_produk: 1, id_batch: 10, qty: 3 },
+      ]),
+    );
+
+    expect(tx.batchProduk.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_batch: 10 },
+      data: { stok: { increment: 6 } },
+    });
+    expect(tx.stokGudang.upsert).toHaveBeenCalledTimes(2);
+    expect(tx.mutasiBatch.create).toHaveBeenCalledTimes(2);
   });
 
-  it('decrements a duplicate batch once by the combined quantity when stock is sufficient', async () => {
+  it('increments a duplicate batch once by the combined quantity', async () => {
     await service.create(
       makeDto([
         { id_produk: 1, id_batch: 10, qty: 2 },
@@ -104,8 +238,8 @@ describe('ProdukInService', () => {
 
     expect(tx.batchProduk.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
-      where: { id_batch: 10, stok: { gte: 5 } },
-      data: { stok: { decrement: 5 } },
+      where: { id_batch: 10 },
+      data: { stok: { increment: 5 } },
     });
     expect(tx.stokGudang.upsert).toHaveBeenCalledTimes(2);
     expect(tx.mutasiBatch.create).toHaveBeenCalledTimes(2);
@@ -120,12 +254,12 @@ describe('ProdukInService', () => {
     );
 
     expect(tx.batchProduk.updateMany).toHaveBeenNthCalledWith(1, {
-      where: { id_batch: 10, stok: { gte: 2 } },
-      data: { stok: { decrement: 2 } },
+      where: { id_batch: 10 },
+      data: { stok: { increment: 2 } },
     });
     expect(tx.batchProduk.updateMany).toHaveBeenNthCalledWith(2, {
-      where: { id_batch: 11, stok: { gte: 4 } },
-      data: { stok: { decrement: 4 } },
+      where: { id_batch: 11 },
+      data: { stok: { increment: 4 } },
     });
   });
 
@@ -233,20 +367,419 @@ describe('ProdukInService', () => {
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
   });
 
-  it('fails the transaction callback if stock changes before the conditional decrement', async () => {
+  it('fails the transaction when the batch disappears before stock update', async () => {
     tx.batchProduk.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(
       service.create(
         makeDto([{ id_produk: 1, id_batch: 10, qty: 2 }]),
       ),
-    ).rejects.toBeInstanceOf(BadRequestException);
+    ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(tx.produkIn.create).toHaveBeenCalledTimes(1);
     expect(tx.stokGudang.upsert).not.toHaveBeenCalled();
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
   });
+
+  it('creates a PRODUKSI entry with POSTED status and source-linked warehouse mutation', async () => {
+    await service.create(
+      makeDto([{ id_produk: 1, id_batch: 10, qty: 2 }], 'PRODUKSI'),
+    );
+
+    expect(tx.produkIn.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ source_type: 'PRODUKSI', status: 'POSTED' }),
+      }),
+    );
+    expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_batch: 10 },
+      data: { stok: { increment: 2 } },
+    });
+    expect(tx.stokGudang.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        update: { stok: { increment: 2 } },
+      }),
+    );
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_detail_in: 200,
+        stok_masuk: 2,
+        stok_keluar: 0,
+      }),
+    });
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+  });
+
+  it('creates a SALES_KANVAS return using server-derived source data', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([makeKanvasSource()]);
+
+    await service.create(
+      makeDto(
+        [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 2 }],
+        'SALES_KANVAS',
+      ),
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.detailProdukIn.aggregate).toHaveBeenCalledWith({
+      where: {
+        id_detail_out: 77,
+        produkIn: { status: 'POSTED' },
+      },
+      _sum: { qty: true },
+    });
+    expect(tx.produkIn.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'POSTED',
+          detailProdukIn: {
+            create: [
+              {
+                id_produk: 1,
+                id_batch: 10,
+                id_detail_out: 77,
+                qty: 2,
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_rencana: 9,
+        id_batch: 10,
+        stok: { gte: 2 },
+      },
+      data: { stok: { decrement: 2 } },
+    });
+    expect(tx.stokGudang.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: { id_batch: 10, id_gudang: 1, stok: 2 },
+      }),
+    );
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_detail_in: 200,
+        id_batch: 10,
+        stok_masuk: 2,
+      }),
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
+      data: {
+        id_rencana: 9,
+        id_batch: 10,
+        jenis: 'KELUAR',
+        qty: 2,
+        id_detail_in: 200,
+        idempotency_key: 'produk-in-return-detail:200',
+        keterangan: 'Retur Produk In #100',
+      },
+    });
+  });
+
+  it('rejects a SALES_KANVAS return without an originating detail', async () => {
+    await expect(
+      service.create(
+        makeDto([{ id_produk: 1, id_batch: 10, qty: 1 }], 'SALES_KANVAS'),
+      ),
+    ).rejects.toThrow('harus merujuk detail Produk Out asal');
+
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.produkIn.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['BATAL', 'STATUS_TIDAK_DIKENAL'])(
+    'rejects a return source with Produk Out status %s',
+    async (status) => {
+      tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+      tx.detailProdukOut.findMany.mockResolvedValue([
+        makeKanvasSource({
+          produkOut: {
+            id_rencana: 9,
+            source_type: 'SALES_KANVAS',
+            status,
+          },
+        }),
+      ]);
+
+      await expect(
+        service.create(
+          makeDto(
+            [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 1 }],
+            'SALES_KANVAS',
+          ),
+        ),
+      ).rejects.toThrow('bukan sumber kanvas yang dapat diretur');
+
+      expect(tx.produkIn.create).not.toHaveBeenCalled();
+      expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects a return source that is not active SALES_KANVAS Produk Out', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([
+      makeKanvasSource({
+        produkOut: {
+          id_rencana: 9,
+          source_type: 'TOKO',
+          status: 'DRAFT',
+        },
+      }),
+    ]);
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 1 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toThrow('bukan sumber kanvas yang dapat diretur');
+
+    expect(tx.produkIn.create).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a return when the source detail product or batch does not match', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([
+      makeKanvasSource({ id_batch: 11 }),
+    ]);
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 1 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toThrow('Produk dan batch harus sesuai');
+
+    expect(tx.produkIn.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a return that exceeds the unreturned source quantity', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([makeKanvasSource()]);
+    tx.detailProdukIn.aggregate.mockResolvedValue({ _sum: { qty: 4 } });
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 2 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toThrow('Tersedia 1, diminta 2');
+
+    expect(tx.produkIn.create).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a return when Plan/batch Sales stock is insufficient', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([makeKanvasSource()]);
+    tx.stokSales.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 2 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toThrow('Stok Sales Plan 9, batch 10 tidak cukup');
+
+    expect(tx.stokGudang.upsert).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent returns for the same source detail', async () => {
+    let returnedQty = 0;
+    let nextDetailId = 300;
+    let lockTail = Promise.resolve();
+
+    transaction.mockImplementation(
+      async (callback: (client: MockTransaction) => Promise<unknown>) => {
+        const transactionTx = makeTransaction();
+        let releaseLock: (() => void) | undefined;
+        transactionTx.$queryRaw.mockImplementation(async () => {
+          const previousLock = lockTail;
+          lockTail = new Promise<void>((resolve) => {
+            releaseLock = resolve;
+          });
+          await previousLock;
+          return [{ id_detail_out: 77 }];
+        });
+        transactionTx.detailProdukOut.findMany.mockResolvedValue([
+          makeKanvasSource(),
+        ]);
+        transactionTx.detailProdukIn.aggregate.mockImplementation(() =>
+          Promise.resolve({ _sum: { qty: returnedQty } }),
+        );
+        transactionTx.produkIn.create.mockImplementation(
+          ({
+            data,
+          }: {
+            data: {
+              detailProdukIn: {
+                create: Array<{
+                  id_produk: number;
+                  id_batch: number;
+                  id_detail_out?: number;
+                  qty: number;
+                }>;
+              };
+            };
+          }) => {
+            const detailProdukIn = data.detailProdukIn.create.map((detail) => ({
+              id_detail_in: nextDetailId++,
+              id_produk_in: 100,
+              id_detail_out: detail.id_detail_out ?? null,
+              ...detail,
+            }));
+            returnedQty += detailProdukIn.reduce(
+              (total: number, detail: { qty: number }) => total + detail.qty,
+              0,
+            );
+            return Promise.resolve({ id_produk_in: 100, detailProdukIn });
+          },
+        );
+
+        try {
+          return await callback(transactionTx);
+        } finally {
+          releaseLock?.();
+        }
+      },
+    );
+
+    const request = makeDto(
+      [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 3 }],
+      'SALES_KANVAS',
+    );
+    const results = await Promise.allSettled([
+      service.create(request),
+      service.create(request),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    const rejection = results.find((result) => result.status === 'rejected');
+    expect(rejection).toMatchObject({
+      reason: expect.objectContaining({
+        message: expect.stringContaining('melebihi sisa qty'),
+      }),
+    });
+    expect(returnedQty).toBe(3);
+  });
+
+  it('propagates Sales mutation failure so the transaction can roll back all stock changes', async () => {
+    tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
+    tx.detailProdukOut.findMany.mockResolvedValue([makeKanvasSource()]);
+    const failure = new Error('MutasiStokSales create failed');
+    tx.mutasiStokSales.create.mockRejectedValue(failure);
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 2 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(tx.stokSales.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.stokGudang.upsert).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiBatch.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels Produk In by updating status without deleting history', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      status: 'POSTED',
+      id_gudang: 1,
+      source_type: 'PRODUKSI',
+      detailProdukIn: [],
+    });
+
+    await service.remove(7);
+
+    expect(tx.produkIn.update).toHaveBeenCalledWith({
+      where: { id_produk_in: 7 },
+      data: { status: 'BATAL' },
+    });
+
+    expect(deleteProdukIn).not.toHaveBeenCalled();
+  });
+
+  it('rejects cancelling a Produk In that is already BATAL', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      status: 'BATAL',
+      id_gudang: 1,
+      source_type: 'PRODUKSI',
+      detailProdukIn: [],
+    });
+
+    await expect(service.remove(7)).rejects.toThrow(
+      'Produk In sudah dibatalkan',
+    );
+
+    expect(tx.produkIn.update).not.toHaveBeenCalled();
+  });
+
+  it('reverses PRODUKSI stock and records a compensating mutation when cancelling', async () => {
+    await service.remove(7);
+
+    expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 11,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 11,
+        id_gudang: 1,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_produk: 10,
+        id_gudang: 1,
+        id_batch: 11,
+        id_detail_in: 200,
+        stok_masuk: 0,
+        stok_keluar: 5,
+      }),
+    });
+  });
+
+  it('rejects cancellation when batch stock is insufficient', async () => {
+  tx.batchProduk.updateMany.mockResolvedValue({ count: 0 });
+
+  await expect(service.remove(7)).rejects.toThrow(
+    'Stok batch 11 tidak mencukupi untuk pembatalan',
+  );
+
+  expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+  expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  expect(tx.produkIn.update).not.toHaveBeenCalled();
+});
 
   it('updates header fields without touching details or stock', async () => {
     await service.update(7, { source_type: 'TOKO' });
@@ -272,7 +805,11 @@ describe('ProdukInService', () => {
   });
 
   it('rejects changing the warehouse without reconciling inventory', async () => {
-    findProdukIn.mockResolvedValue({ id_produk_in: 7, id_gudang: 1 });
+    findProdukIn.mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      detailProdukIn: [],
+    });
 
     await expect(service.update(7, { id_gudang: 2 })).rejects.toThrow(
       'Gudang transaksi tidak dapat diubah',

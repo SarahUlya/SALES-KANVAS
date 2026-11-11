@@ -29,6 +29,14 @@ type CancellationTransaction = {
   mutasiBatch: {
     create: jest.Mock;
   };
+  stokSales: {
+    updateMany: jest.Mock;
+    upsert: jest.Mock;
+  };
+  mutasiStokSales: {
+    findMany: jest.Mock;
+    create: jest.Mock;
+  };
   kasbonProduk: {
     findUnique: jest.Mock;
     updateMany: jest.Mock;
@@ -37,8 +45,10 @@ type CancellationTransaction = {
 
 const makeProdukOut = (overrides = {}) => ({
   id_produk_out: 7,
+  id_rencana: 4,
   id_gudang: 3,
   status: 'DRAFT',
+  source_type: null,
   id_kasbon_produk: null,
   detailProdukOut: [
     { id_detail_out: 1, id_produk: 11, id_batch: 21, qty: 2 },
@@ -81,6 +91,14 @@ describe('ProdukOut cancellation', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       mutasiBatch: {
+        create: jest.fn().mockResolvedValue({}),
+      },
+      stokSales: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        upsert: jest.fn().mockResolvedValue({}),
+      },
+      mutasiStokSales: {
+        findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue({}),
       },
       kasbonProduk: {
@@ -155,6 +173,15 @@ describe('ProdukOut cancellation', () => {
       { id_batch: 21, stok: 1, batch: { id_produk: 11 } },
       { id_batch: 22, stok: 3, batch: { id_produk: 11 } },
     ]);
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 7,
+      id_rencana: 4,
+      source_type: 'SALES_KANVAS',
+      detailProdukOut: [
+        { id_detail_out: 101, id_batch: 21, qty: 1 },
+        { id_detail_out: 102, id_batch: 22, qty: 1 },
+      ],
+    });
 
     await service.createFromKasbon(9, 3);
 
@@ -202,6 +229,38 @@ describe('ProdukOut cancellation', () => {
         id_produk_out: 7,
         stok_masuk: 0,
         stok_keluar: 1,
+      }),
+    });
+    expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(1, {
+      where: {
+        id_rencana_id_batch: { id_rencana: 4, id_batch: 21 },
+      },
+      create: { id_rencana: 4, id_batch: 21, stok: 1 },
+      update: { stok: { increment: 1 } },
+    });
+    expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(2, {
+      where: {
+        id_rencana_id_batch: { id_rencana: 4, id_batch: 22 },
+      },
+      create: { id_rencana: 4, id_batch: 22, stok: 1 },
+      update: { stok: { increment: 1 } },
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({
+        jenis: 'MASUK',
+        id_detail_out: 101,
+        id_batch: 21,
+        qty: 1,
+        idempotency_key: 'produk-out-detail:101',
+      }),
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({
+        jenis: 'MASUK',
+        id_detail_out: 102,
+        id_batch: 22,
+        qty: 1,
+        idempotency_key: 'produk-out-detail:102',
       }),
     });
     expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
@@ -298,24 +357,180 @@ describe('ProdukOut cancellation', () => {
     });
   });
 
+  it('reverses Sales stock by the original inbound mutation and avoids detail source FKs', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    await service.cancel(7);
+
+    expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
+      where: { id_rencana: 4, id_batch: 21, stok: { gte: 2 } },
+      data: { stok: { decrement: 2 } },
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
+      data: {
+        id_rencana: 4,
+        id_batch: 21,
+        jenis: 'KELUAR',
+        qty: 2,
+        reversal_of_id: 501,
+        idempotency_key: 'produk-out-cancel:501',
+        keterangan: 'Pembatalan Produk Out #7',
+      },
+    });
+  });
+
+  it('rolls back cancellation when Sales stock is insufficient', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    tx.stokSales.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.cancel(7)).rejects.toThrow(
+      'Stok Sales untuk Plan 4 batch 21 tidak cukup',
+    );
+
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects cancellation if a reversal already exists for the inbound mutation', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([{ reversal_of_id: 501 }]);
+
+    await expect(service.cancel(7)).rejects.toThrow(
+      'sudah memiliki pembatalan Stok Sales',
+    );
+
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects cancellation if an allocated detail has no inbound Sales mutation', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+
+    await expect(service.cancel(7)).rejects.toThrow(
+      'Mutasi masuk Stok Sales untuk detail Produk Out tidak lengkap',
+    );
+
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back cancellation when reversal mutation creation fails', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    const failure = new Error('Sales reversal insert failed');
+    tx.mutasiStokSales.create.mockRejectedValue(failure);
+
+    await expect(service.cancel(7)).rejects.toBe(failure);
+
+    expect(tx.stokSales.updateMany).toHaveBeenCalledTimes(1);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back cancellation when the Sales balance update fails', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    const failure = new Error('Sales balance update failed');
+    tx.stokSales.updateMany.mockRejectedValue(failure);
+
+    await expect(service.cancel(7)).rejects.toBe(failure);
+
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not touch Sales stock for a non-Sales source type', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'TOKO' });
+
+    await service.cancel(7);
+
+    expect(tx.mutasiStokSales.findMany).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+  });
+
   it('rejects repeated cancellation before changing stock or creating mutations', async () => {
-    produkOutRecord = makeProdukOut({ status: 'BATAL' });
+    produkOutRecord = makeProdukOut({
+      status: 'BATAL',
+      source_type: 'SALES_KANVAS',
+    });
 
     await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
 
     expect(tx.produkOut.updateMany).not.toHaveBeenCalled();
     expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.findMany).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
     expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
   });
 
   it('rejects when the conditional status update loses a race', async () => {
+    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
     tx.produkOut.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(service.cancel(7)).rejects.toThrow(BadRequestException);
 
     expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.findMany).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
     expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
   });
 

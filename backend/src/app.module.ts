@@ -26,6 +26,7 @@ import { ProdukHargaModule } from './produk-harga/produk-harga.module';
 import { KasbonProdukModule } from './kasbon_produk/kasbon_produk.module';
 import { RoleModule } from './role/role.module';
 import { UserModule } from './user/user.module';
+import { StokSalesModule } from './stok-sales/stok-sales.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { UserModule } from './user/user.module';
     KasbonProdukModule,
     RoleModule,
     UserModule,
+    StokSalesModule,
     // KasbonMaterialTypeModule,
   ],
   providers: [{ provide: APP_INTERCEPTOR, useClass: ResponseInterceptor }],

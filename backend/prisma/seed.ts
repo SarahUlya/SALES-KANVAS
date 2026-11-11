@@ -55,6 +55,7 @@ const permissionNames = [
   "produk-out:cancel",
   "batch-produk:read",
   "batch-produk:write",
+  "stok-sales:read",
   "mutasi-batch:read",
   "mutasi-batch:write",
   "invoice:read",
@@ -133,6 +134,7 @@ async function main() {
       "plan:read",
       "plan:write",
       "produk:read",
+      "stok-sales:read",
     ],
     Supervisor: [
       "plan:read",
@@ -146,6 +148,7 @@ async function main() {
     Gudang: [
       "gudang:read",
       "produk-out:read",
+      "stok-sales:read",
       "kasbon-produk:read",
       "kasbon-produk:write",
       "kasbon-produk:onloading",

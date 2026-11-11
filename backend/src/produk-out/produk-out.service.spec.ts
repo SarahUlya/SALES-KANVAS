@@ -14,6 +14,12 @@ type MockTransaction = {
   produkOut: {
     create: jest.Mock;
   };
+  stokSales: {
+    upsert: jest.Mock;
+  };
+  mutasiStokSales: {
+    create: jest.Mock;
+  };
   mutasiBatch: {
     create: jest.Mock;
   };
@@ -34,6 +40,12 @@ const makeTransaction = (): MockTransaction => ({
   produkOut: {
     create: jest.fn().mockResolvedValue({ id_produk_out: 100 }),
   },
+  stokSales: {
+    upsert: jest.fn().mockResolvedValue({}),
+  },
+  mutasiStokSales: {
+    create: jest.fn().mockResolvedValue({}),
+  },
   mutasiBatch: {
     create: jest.fn().mockResolvedValue({}),
   },
@@ -50,141 +62,29 @@ describe('ProdukOutService', () => {
   let service: ProdukOutService;
   let tx: MockTransaction;
   let transaction: jest.Mock;
-  let findProdukOut: jest.Mock;
-  let findPlan: jest.Mock;
-  let updateProdukOut: jest.Mock;
+  let rollback: jest.Mock;
 
   beforeEach(() => {
     tx = makeTransaction();
+    rollback = jest.fn();
     transaction = jest.fn(
-      (callback: (client: MockTransaction) => Promise<unknown>) =>
-        callback(tx),
+      async (callback: (client: MockTransaction) => Promise<unknown>) => {
+        try {
+          return await callback(tx);
+        } catch (error) {
+          rollback();
+          throw error;
+        }
+      },
     );
-    findProdukOut = jest.fn().mockResolvedValue({ id_produk_out: 7 });
-    findPlan = jest.fn();
-    updateProdukOut = jest.fn().mockResolvedValue({ id_produk_out: 7 });
     const prisma = {
       $transaction: transaction,
-      rencanaKanvas: {
-        findUnique: findPlan,
-      },
-      produkOut: {
-        findUnique: findProdukOut,
-        update: updateProdukOut,
-      },
     };
     service = new ProdukOutService(prisma as unknown as PrismaService);
   });
 
-  it('updates header fields without touching details or stock', async () => {
-    await service.update(7, { source_type: 'TOKO' }, 1, '127.0.0.1');
-
-    expect(updateProdukOut).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id_produk_out: 7 },
-        data: { source_type: 'TOKO' },
-      }),
-    );
-    expect(transaction).not.toHaveBeenCalled();
-    expect(findPlan).not.toHaveBeenCalled();
-  });
-
-  it('rejects changing to a plan that does not exist', async () => {
-    findProdukOut.mockResolvedValue({
-      id_produk_out: 7,
-      id_rencana: 3,
-      id_gudang: 1,
-    });
-    findPlan.mockResolvedValue(null);
-
-    await expect(
-      service.update(7, { id_rencana: 4 }, 1, '127.0.0.1'),
-    ).rejects.toThrow('Plan tidak ditemukan');
-
-    expect(findPlan).toHaveBeenCalledWith({
-      where: { id_rencana: 4 },
-      select: { id_rencana: true, status: true },
-    });
-    expect(updateProdukOut).not.toHaveBeenCalled();
-  });
-
-  it('rejects changing to a plan that is not approved', async () => {
-    findProdukOut.mockResolvedValue({
-      id_produk_out: 7,
-      id_rencana: 3,
-      id_gudang: 1,
-    });
-    findPlan.mockResolvedValue({ id_rencana: 4, status: 'DRAFT' });
-
-    await expect(
-      service.update(7, { id_rencana: 4 }, 1, '127.0.0.1'),
-    ).rejects.toThrow('DISETUJUI');
-
-    expect(findPlan).toHaveBeenCalledWith({
-      where: { id_rencana: 4 },
-      select: { id_rencana: true, status: true },
-    });
-    expect(updateProdukOut).not.toHaveBeenCalled();
-  });
-
-  it('does not query a plan when updating without changing id_rencana', async () => {
-    findProdukOut.mockResolvedValue({
-      id_produk_out: 7,
-      id_rencana: 3,
-      id_gudang: 1,
-    });
-
-    await service.update(7, { source_type: 'TOKO' }, 1, '127.0.0.1');
-
-    expect(findPlan).not.toHaveBeenCalled();
-    expect(updateProdukOut).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id_produk_out: 7 },
-        data: { source_type: 'TOKO' },
-      }),
-    );
-  });
-
-  it('does not query a plan when id_rencana is unchanged', async () => {
-    findProdukOut.mockResolvedValue({
-      id_produk_out: 7,
-      id_rencana: 3,
-      id_gudang: 1,
-    });
-
-    await service.update(7, { id_rencana: 3 }, 1, '127.0.0.1');
-
-    expect(findPlan).not.toHaveBeenCalled();
-    expect(updateProdukOut).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id_produk_out: 7 },
-        data: { id_rencana: 3 },
-      }),
-    );
-  });
-
-  it('rejects detail updates without issuing a database update', async () => {
-    await expect(
-      service.update(
-        7,
-        { detailProdukOut: [{ id_produk: 1, qty: 2 }] },
-        1,
-        '127.0.0.1',
-      ),
-    ).rejects.toThrow('rekonsiliasi stok dan mutasi belum didukung');
-
-    expect(findProdukOut).not.toHaveBeenCalled();
-    expect(updateProdukOut).not.toHaveBeenCalled();
-  });
-
-  it('rejects changing the warehouse without reconciling inventory', async () => {
-    findProdukOut.mockResolvedValue({ id_produk_out: 7, id_gudang: 1 });
-
-    await expect(
-      service.update(7, { id_gudang: 2 }, 1, '127.0.0.1'),
-    ).rejects.toThrow('Gudang transaksi tidak dapat diubah');
-
-    expect(updateProdukOut).not.toHaveBeenCalled();
+  it('does not expose the unsupported update method', () => {
+    expect(Reflect.get(service, 'update')).toBeUndefined();
   });
 
   it('rejects creating Produk Out when the plan does not exist', async () => {
@@ -256,11 +156,16 @@ describe('ProdukOutService', () => {
         }),
       }),
     );
-    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id_batch: 12, id_gudang: 1, stok: { gte: 3 } },
-      }),
-    );
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 12,
+        id_gudang: 1,
+        stok: { gte: 3 },
+      },
+      data: {
+        stok: { decrement: 3 },
+      },
+    });
   });
 
   it('allocates the requested quantity across batches in FEFO order', async () => {
@@ -291,6 +196,7 @@ describe('ProdukOutService', () => {
       1,
       expect.objectContaining({
         where: { id_batch: 10, id_gudang: 1, stok: { gte: 2 } },
+        data: { stok: { decrement: 2 } },
       }),
     );
     expect(tx.stokGudang.updateMany).toHaveBeenNthCalledWith(
@@ -377,5 +283,209 @@ describe('ProdukOutService', () => {
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(tx.produkOut.create).toHaveBeenCalledTimes(1);
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('adds Sales stock and an inbound mutation for each allocated detail', async () => {
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 100,
+      id_rencana: 3,
+      source_type: 'SALES_KANVAS',
+      detailProdukOut: [
+        { id_detail_out: 501, id_batch: 10, qty: 2 },
+      ],
+    });
+
+    await service.create(
+      { ...makeDto(), source_type: 'SALES_KANVAS' },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.stokSales.upsert).toHaveBeenCalledWith({
+      where: {
+        id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+      },
+      create: { id_rencana: 3, id_batch: 10, stok: 2 },
+      update: { stok: { increment: 2 } },
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
+      data: {
+        id_rencana: 3,
+        id_batch: 10,
+        jenis: 'MASUK',
+        qty: 2,
+        id_detail_out: 501,
+        idempotency_key: 'produk-out-detail:501',
+        keterangan: 'Produk Out #100',
+      },
+    });
+  });
+
+  it('records each FEFO batch allocation using its created detail ID and quantity', async () => {
+    tx.stokGudang.findMany.mockResolvedValue([
+      { id_batch: 10, stok: 2, batch: { id_produk: 1 } },
+      { id_batch: 11, stok: 5, batch: { id_produk: 1 } },
+    ]);
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 100,
+      id_rencana: 3,
+      source_type: 'SALES_KANVAS',
+      detailProdukOut: [
+        { id_detail_out: 601, id_batch: 10, qty: 2 },
+        { id_detail_out: 602, id_batch: 11, qty: 4 },
+      ],
+    });
+
+    await service.create(
+      { ...makeDto(), source_type: 'SALES_KANVAS', detailProdukOut: [{ id_produk: 1, qty: 6 }] },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.mutasiStokSales.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({
+        id_batch: 10,
+        qty: 2,
+        id_detail_out: 601,
+        idempotency_key: 'produk-out-detail:601',
+      }),
+    });
+    expect(tx.mutasiStokSales.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({
+        id_batch: 11,
+        qty: 4,
+        id_detail_out: 602,
+        idempotency_key: 'produk-out-detail:602',
+      }),
+    });
+  });
+
+  it.each([
+    ['TOKO', 'TOKO' as const],
+    ['SALES_COUNTER', 'SALES_COUNTER' as const],
+    ['unset', undefined],
+  ])('does not change Sales stock when source type is %s', async (_label, source_type) => {
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 100,
+      id_rencana: 3,
+      source_type: source_type ?? null,
+      detailProdukOut: [
+        { id_detail_out: 701, id_batch: 10, qty: 2 },
+      ],
+    });
+
+    await service.create(
+      {
+        ...makeDto(),
+        ...(source_type !== undefined && { source_type }),
+      },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.stokSales.upsert).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+  });
+
+  it('accumulates multiple Sales Produk Out on the same Plan and Batch', async () => {
+    tx.produkOut.create
+      .mockResolvedValueOnce({
+        id_produk_out: 100,
+        id_rencana: 3,
+        source_type: 'SALES_KANVAS',
+        detailProdukOut: [
+          { id_detail_out: 801, id_batch: 10, qty: 2 },
+        ],
+      })
+      .mockResolvedValueOnce({
+        id_produk_out: 101,
+        id_rencana: 3,
+        source_type: 'SALES_KANVAS',
+        detailProdukOut: [
+          { id_detail_out: 802, id_batch: 10, qty: 3 },
+        ],
+      });
+
+    await service.create(
+      { ...makeDto(), source_type: 'SALES_KANVAS' },
+      1,
+      '127.0.0.1',
+    );
+    await service.create(
+      { ...makeDto(), source_type: 'SALES_KANVAS' },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+        },
+        update: { stok: { increment: 2 } },
+      }),
+    );
+    expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: {
+          id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+        },
+        update: { stok: { increment: 3 } },
+      }),
+    );
+  });
+
+  it('fails the transaction callback when Sales mutation creation fails', async () => {
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 100,
+      id_rencana: 3,
+      source_type: 'SALES_KANVAS',
+      detailProdukOut: [
+        { id_detail_out: 901, id_batch: 10, qty: 2 },
+      ],
+    });
+    const failure = new Error('Sales mutation insert failed');
+    tx.mutasiStokSales.create.mockRejectedValue(failure);
+
+    await expect(
+      service.create(
+        { ...makeDto(), source_type: 'SALES_KANVAS' },
+        1,
+        '127.0.0.1',
+      ),
+    ).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiBatch.create).toHaveBeenCalledTimes(1);
+    expect(tx.stokSales.upsert).toHaveBeenCalledTimes(1);
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails the transaction callback when Sales balance upsert fails', async () => {
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 100,
+      id_rencana: 3,
+      source_type: 'SALES_KANVAS',
+      detailProdukOut: [
+        { id_detail_out: 902, id_batch: 10, qty: 2 },
+      ],
+    });
+    const failure = new Error('Sales balance update failed');
+    tx.stokSales.upsert.mockRejectedValue(failure);
+
+    await expect(
+      service.create(
+        { ...makeDto(), source_type: 'SALES_KANVAS' },
+        1,
+        '127.0.0.1',
+      ),
+    ).rejects.toBe(failure);
+
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
   });
 });

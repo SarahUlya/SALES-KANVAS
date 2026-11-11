@@ -4,6 +4,7 @@ import {
   NotFoundException,
   BadRequestException,
 } from '@nestjs/common';
+import { Prisma, SourceTypeProdukOut } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PLAN_STATUS } from '../plan/plan.dto';
 import {
@@ -21,6 +22,55 @@ const getJakartaCalendarDate = () => {
 @Injectable()
 export class ProdukOutService {
   constructor(private readonly prisma: PrismaService) { }
+
+  private async addStokSalesForProdukOut(
+    tx: Prisma.TransactionClient,
+    produkOut: {
+      id_produk_out: number;
+      id_rencana: number;
+      source_type: SourceTypeProdukOut | null;
+      detailProdukOut: Array<{
+        id_detail_out: number;
+        id_batch: number;
+        qty: number;
+      }>;
+    },
+  ) {
+    if (produkOut.source_type !== 'SALES_KANVAS') {
+      return;
+    }
+
+    for (const detail of produkOut.detailProdukOut) {
+      await tx.stokSales.upsert({
+        where: {
+          id_rencana_id_batch: {
+            id_rencana: produkOut.id_rencana,
+            id_batch: detail.id_batch,
+          },
+        },
+        create: {
+          id_rencana: produkOut.id_rencana,
+          id_batch: detail.id_batch,
+          stok: detail.qty,
+        },
+        update: {
+          stok: { increment: detail.qty },
+        },
+      });
+
+      await tx.mutasiStokSales.create({
+        data: {
+          id_rencana: produkOut.id_rencana,
+          id_batch: detail.id_batch,
+          jenis: 'MASUK',
+          qty: detail.qty,
+          id_detail_out: detail.id_detail_out,
+          idempotency_key: `produk-out-detail:${detail.id_detail_out}`,
+          keterangan: `Produk Out #${produkOut.id_produk_out}`,
+        },
+      });
+    }
+  }
 
   async create(dto: CreateProdukOutDto, _userId: number, _ip: string) {
     return this.prisma.$transaction(async (tx) => {
@@ -169,6 +219,8 @@ export class ProdukOutService {
           },
         });
       }
+
+      await this.addStokSalesForProdukOut(tx, produkOut);
 
       return produkOut;
     });
@@ -382,6 +434,8 @@ export class ProdukOutService {
         );
       }
 
+      await this.addStokSalesForProdukOut(tx, produkOut);
+
       return {
         ...produkOut,
         kasbonProduk: {
@@ -424,6 +478,119 @@ export class ProdukOutService {
         throw new BadRequestException(
           'Produk Out sudah berubah status. Muat ulang data dan coba lagi.',
         );
+      }
+
+      if (produkOut.source_type === 'SALES_KANVAS') {
+        const detailIds = produkOut.detailProdukOut.map(
+          ({ id_detail_out }) => id_detail_out,
+        );
+        const incomingMutations = await tx.mutasiStokSales.findMany({
+          where: {
+            id_detail_out: { in: detailIds },
+            jenis: 'MASUK',
+            reversal_of_id: null,
+          },
+          select: {
+            id_mutasi_stok_sales: true,
+            id_detail_out: true,
+            id_rencana: true,
+            id_batch: true,
+            qty: true,
+          },
+        });
+
+        const incomingDetailIds = new Set(
+          incomingMutations.map(({ id_detail_out }) => id_detail_out),
+        );
+        if (detailIds.some((detailId) => !incomingDetailIds.has(detailId))) {
+          throw new BadRequestException(
+            'Mutasi masuk Stok Sales untuk detail Produk Out tidak lengkap',
+          );
+        }
+
+        const detailById = new Map(
+          produkOut.detailProdukOut.map((detail) => [
+            detail.id_detail_out,
+            detail,
+          ]),
+        );
+        const mutationCountByDetail = new Map<number, number>();
+        for (const mutation of incomingMutations) {
+          if (mutation.id_detail_out === null) {
+            throw new BadRequestException(
+              'Mutasi masuk Stok Sales tidak memiliki sumber detail Produk Out',
+            );
+          }
+
+          const detail = detailById.get(mutation.id_detail_out);
+          if (
+            !detail ||
+            mutation.id_rencana !== produkOut.id_rencana ||
+            mutation.id_batch !== detail.id_batch ||
+            mutation.qty !== detail.qty
+          ) {
+            throw new BadRequestException(
+              'Mutasi masuk Stok Sales tidak cocok dengan detail Produk Out',
+            );
+          }
+
+          mutationCountByDetail.set(
+            detail.id_detail_out,
+            (mutationCountByDetail.get(detail.id_detail_out) ?? 0) + 1,
+          );
+        }
+        if ([...mutationCountByDetail.values()].some((count) => count !== 1)) {
+          throw new BadRequestException(
+            'Detail Produk Out memiliki mutasi masuk Stok Sales yang ganda',
+          );
+        }
+
+        const existingReversals = await tx.mutasiStokSales.findMany({
+          where: {
+            reversal_of_id: {
+              in: incomingMutations.map(
+                ({ id_mutasi_stok_sales }) => id_mutasi_stok_sales,
+              ),
+            },
+          },
+          select: { reversal_of_id: true },
+        });
+        if (existingReversals.length > 0) {
+          throw new BadRequestException(
+            'Mutasi Produk Out sudah memiliki pembatalan Stok Sales',
+          );
+        }
+
+        for (const mutation of incomingMutations) {
+          const stockUpdate = await tx.stokSales.updateMany({
+            where: {
+              id_rencana: mutation.id_rencana,
+              id_batch: mutation.id_batch,
+              stok: { gte: mutation.qty },
+            },
+            data: {
+              stok: { decrement: mutation.qty },
+            },
+          });
+
+          if (stockUpdate.count !== 1) {
+            throw new BadRequestException(
+              `Stok Sales untuk Plan ${mutation.id_rencana} batch ${mutation.id_batch} tidak cukup untuk membatalkan Produk Out`,
+            );
+          }
+
+          await tx.mutasiStokSales.create({
+            data: {
+              id_rencana: mutation.id_rencana,
+              id_batch: mutation.id_batch,
+              jenis: 'KELUAR',
+              qty: mutation.qty,
+              reversal_of_id: mutation.id_mutasi_stok_sales,
+              idempotency_key: `produk-out-cancel:${mutation.id_mutasi_stok_sales}`,
+              keterangan: `Pembatalan Produk Out #${produkOut.id_produk_out}`,
+            },
+          });
+        }
       }
 
       for (const detail of produkOut.detailProdukOut) {

@@ -6,6 +6,7 @@ import { SourceTypeProdukIn } from '@prisma/client';
 const detailProdukInSchema = z.object({
   id_produk: z.number().int().positive(),
   id_batch: z.number().int().positive(),
+  id_detail_out: z.number().int().positive().optional(),
   qty: z.number().int().positive(),
 }).strict();
 
