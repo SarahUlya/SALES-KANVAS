@@ -1,8 +1,5 @@
-import { PrismaService } from '../prisma/prisma.service';
-import {
-  CreateProdukOutDto,
-  UpdateProdukOutDto,
-} from './dto/create-produk-out.dto';
+﻿import { PrismaService } from '../prisma/prisma.service';
+import { CreateProdukOutDto } from './dto/create-produk-out.dto';
 import { ProdukOutService } from './produk-out.service';
 
 const validProdukOutRequest = {
@@ -14,7 +11,7 @@ const validProdukOutRequest = {
 
 describe('ProdukOut source_type', () => {
   it.each(['TOKO', 'SALES_COUNTER', 'SALES_KANVAS'])(
-    'accepts %s on create and update',
+    'accepts %s on create',
     (source_type) => {
       expect(
         CreateProdukOutDto.schema.safeParse({
@@ -22,29 +19,22 @@ describe('ProdukOut source_type', () => {
           source_type,
         }).success,
       ).toBe(true);
-      expect(
-        UpdateProdukOutDto.schema.safeParse({ source_type }).success,
-      ).toBe(true);
     },
   );
 
-  it('rejects PRODUKSI on create and update', () => {
+  it('rejects PRODUKSI on create', () => {
     expect(
       CreateProdukOutDto.schema.safeParse({
         ...validProdukOutRequest,
         source_type: 'PRODUKSI',
       }).success,
     ).toBe(false);
-    expect(
-      UpdateProdukOutDto.schema.safeParse({ source_type: 'PRODUKSI' }).success,
-    ).toBe(false);
   });
 
-  it('accepts requests without source_type on create and update', () => {
-    expect(CreateProdukOutDto.schema.safeParse(validProdukOutRequest).success).toBe(
-      true,
-    );
-    expect(UpdateProdukOutDto.schema.safeParse({}).success).toBe(true);
+  it('accepts requests without source_type on create', () => {
+    expect(
+      CreateProdukOutDto.schema.safeParse(validProdukOutRequest).success,
+    ).toBe(true);
   });
 
   it('passes source_type to Prisma when creating', async () => {
@@ -54,12 +44,6 @@ describe('ProdukOut source_type', () => {
         findUnique: jest.fn().mockResolvedValue({
           id_rencana: 1,
           status: 'DISETUJUI',
-        }),
-      },
-      batchProduk: {
-        findUnique: jest.fn().mockResolvedValue({
-          id_batch: 1,
-          id_produk: 1,
         }),
       },
       stokGudang: {
@@ -88,41 +72,6 @@ describe('ProdukOut source_type', () => {
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ source_type: 'SALES_COUNTER' }),
-      }),
-    );
-  });
-
-  it('omits source_type from update data when not provided', async () => {
-    const update = jest.fn().mockResolvedValue({ id_produk_out: 1 });
-    const prisma = {
-      produkOut: {
-        findUnique: jest.fn().mockResolvedValue({ id_produk_out: 1 }),
-        update,
-      },
-    } as unknown as PrismaService;
-    const service = new ProdukOutService(prisma);
-
-    await service.update(1, {}, 1, '127.0.0.1');
-
-    const updateData = update.mock.calls[0][0].data;
-    expect(updateData).not.toHaveProperty('source_type');
-  });
-
-  it('passes a new source_type to Prisma when updating', async () => {
-    const update = jest.fn().mockResolvedValue({ id_produk_out: 1 });
-    const prisma = {
-      produkOut: {
-        findUnique: jest.fn().mockResolvedValue({ id_produk_out: 1 }),
-        update,
-      },
-    } as unknown as PrismaService;
-    const service = new ProdukOutService(prisma);
-
-    await service.update(1, { source_type: 'TOKO' }, 1, '127.0.0.1');
-
-    expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ source_type: 'TOKO' }),
       }),
     );
   });

@@ -1,20 +1,37 @@
-// import { Test, TestingModule } from '@nestjs/testing';
-// import { TipeHargaController } from './tipe-harga.controller';
-// import { TipeHargaService } from './tipe-harga.service';
 
-// describe('TipeHargaController', () => {
-//   let controller: TipeHargaController;
+import { Test, TestingModule } from '@nestjs/testing';
+import { Reflector } from '@nestjs/core';
+import { TipeHargaController } from './tipe-harga.controller';
+import { TipeHargaService } from './tipe-harga.service';
 
-//   beforeEach(async () => {
-//     const module: TestingModule = await Test.createTestingModule({
-//       controllers: [TipeHargaController],
-//       providers: [TipeHargaService],
-//     }).compile();
+describe('TipeHargaController', () => {
+  let controller: TipeHargaController;
+  let service: {
+    create: jest.Mock;
+    findAll: jest.Mock;
+    findOne: jest.Mock;
+    update: jest.Mock;
+    remove: jest.Mock;
+  };
 
-//     controller = module.get<TipeHargaController>(TipeHargaController);
-//   });
+  beforeEach(async () => {
+    service = {
+      create: jest.fn(),
+      findAll: jest.fn(),
+      findOne: jest.fn(),
+      update: jest.fn(),
+      remove: jest.fn(),
+    };
 
-//   it('should be defined', () => {
-//     expect(controller).toBeDefined();
-//   });
-// });
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [TipeHargaController],
+      providers: [{ provide: TipeHargaService, useValue: service }],
+    }).compile();
+
+    controller = module.get<TipeHargaController>(TipeHargaController);
+  });
+
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
+});

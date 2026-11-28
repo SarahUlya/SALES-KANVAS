@@ -9,11 +9,15 @@ import {
   UseGuards,
   BadRequestException,
   Query,
-  Req,
 } from '@nestjs/common';
-import type { Request } from 'express';
-import type { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
-
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permission.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
@@ -21,6 +25,8 @@ import { KasbonProdukService } from './kasbon_produk.service';
 import { UpdateKasbonProdukDto } from './dto/update-kasbon_produk.dto';
 import { OnloadingKasbonProdukDto } from './dto/onloading-kasbon-produk.dto';
 
+@ApiTags('Kasbon Produk')
+@ApiBearerAuth()
 @Controller('kasbon-produk')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class KasbonProdukController {
@@ -29,6 +35,14 @@ export class KasbonProdukController {
   ) { }
 
   @Get()
+  @ApiOperation({ summary: 'Mengambil daftar Kasbon Produk' })
+  @ApiQuery({
+    name: 'id_rencana',
+    required: false,
+    type: Number,
+    description: 'Filter berdasarkan ID Rencana Kanvas',
+  })
+  @ApiResponse({ status: 200, description: 'Berhasil mengambil daftar Kasbon Produk' })
   @RequirePermission('kasbon-produk:read')
   findAll(@Query('id_rencana') idRencana?: string) {
     if (idRencana === undefined) {
@@ -44,12 +58,20 @@ export class KasbonProdukController {
   }
 
   @Get(':id')
+  @ApiOperation({ summary: 'Mengambil detail Kasbon Produk' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Kasbon Produk' })
+  @ApiResponse({ status: 200, description: 'Berhasil mengambil detail Kasbon Produk' })
+  @ApiResponse({ status: 404, description: 'Kasbon Produk tidak ditemukan' })
   @RequirePermission('kasbon-produk:read')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.kasbonProdukService.findOne(id);
   }
 
   @Patch(':id/onloading')
+  @ApiOperation({ summary: 'Melakukan Onloading Kasbon Produk' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Kasbon Produk' })
+  @ApiResponse({ status: 200, description: 'Kasbon Produk berhasil di-onloading' })
+  @ApiResponse({ status: 404, description: 'Kasbon Produk tidak ditemukan' })
   @RequirePermission('kasbon-produk:onloading')
   onloading(
     @Param('id', ParseIntPipe) id: number,
@@ -59,12 +81,14 @@ export class KasbonProdukController {
   }
 
   @Patch(':id')
+  @ApiOperation({ summary: 'Memperbarui Kasbon Produk' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Kasbon Produk' })
+  @ApiResponse({ status: 200, description: 'Kasbon Produk berhasil diperbarui' })
   @RequirePermission('kasbon-produk:write')
   update(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateKasbonProdukDto,
-    @Req() req: Request & { user: AuthenticatedUser },
   ) {
-    return this.kasbonProdukService.update(id, dto, req.user);
+    return this.kasbonProdukService.update(id, dto);
   }
 }

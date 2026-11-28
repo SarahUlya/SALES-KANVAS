@@ -17,13 +17,14 @@ describe('InvoiceService', () => {
   };
 
   const createDto = (
-    status: string,
+    jenis_transaksi: 'TUNAI' | 'KREDIT' | 'SAMPLE',
     details = [{ id_produk: 3, id_batch: 31, qty: 2, harga: 50 }],
   ) => ({
     id_outlet: 8,
     id_rencana: 12,
     tanggal: '2026-11-09',
-    status,
+    status: 'DRAFT',
+    jenis_transaksi,
     detailInvoice: details,
   });
 
@@ -73,7 +74,7 @@ describe('InvoiceService', () => {
     expect(Reflect.get(service, 'remove')).toBeUndefined();
   });
 
-  it.each(['TUNAI', 'KREDIT', 'SAMPLE'])(
+  it.each(['TUNAI', 'KREDIT', 'SAMPLE'] as const)(
     'reduces StokSales and records KELUAR for %s invoices',
     async (status) => {
       await service.create(createDto(status));
@@ -82,6 +83,7 @@ describe('InvoiceService', () => {
         where: {
           id_rencana: 12,
           id_batch: 31,
+          kondisi: 'NORMAL',
           stok: { gte: 2 },
         },
         data: { stok: { decrement: 2 } },
@@ -90,6 +92,7 @@ describe('InvoiceService', () => {
         data: {
           id_rencana: 12,
           id_batch: 31,
+          kondisi: 'NORMAL',
           jenis: 'KELUAR',
           qty: 2,
           id_detail_invoice: 700,
@@ -112,6 +115,7 @@ describe('InvoiceService', () => {
       where: {
         id_rencana: 12,
         id_batch: 31,
+        kondisi: 'NORMAL',
         stok: { gte: 2 },
       },
       data: { stok: { decrement: 2 } },
@@ -120,6 +124,7 @@ describe('InvoiceService', () => {
       where: {
         id_rencana: 12,
         id_batch: 32,
+        kondisi: 'NORMAL',
         stok: { gte: 5 },
       },
       data: { stok: { decrement: 5 } },

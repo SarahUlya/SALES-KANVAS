@@ -1,6 +1,5 @@
 import {
   BadRequestException,
-  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { PLAN_STATUS } from './plan.dto';
@@ -98,13 +97,6 @@ describe('PlanService', () => {
     await service.updateStatus(
       1,
       { status: PLAN_STATUS.BATAL },
-      {
-        id_user: 1,
-        username: 'supervisor',
-        role: { id: 1, name: 'Supervisor' },
-        permissions: ['plan:cancel'],
-      },
-      '127.0.0.1',
     );
 
     expect(transaction).toHaveBeenCalledTimes(1);
@@ -136,13 +128,6 @@ describe('PlanService', () => {
     await service.updateStatus(
       1,
       { status: PLAN_STATUS.BATAL },
-      {
-        id_user: 1,
-        username: 'supervisor',
-        role: { id: 1, name: 'Supervisor' },
-        permissions: ['plan:cancel'],
-      },
-      '127.0.0.1',
     );
 
     expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
@@ -173,13 +158,6 @@ describe('PlanService', () => {
     await service.updateStatus(
       1,
       { status: PLAN_STATUS.BATAL },
-      {
-        id_user: 1,
-        username: 'supervisor',
-        role: { id: 1, name: 'Supervisor' },
-        permissions: ['plan:cancel'],
-      },
-      '127.0.0.1',
     );
 
     expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
@@ -207,13 +185,6 @@ describe('PlanService', () => {
       service.updateStatus(
         1,
         { status: PLAN_STATUS.BATAL },
-        {
-          id_user: 1,
-          username: 'supervisor',
-          role: { id: 1, name: 'Supervisor' },
-          permissions: ['plan:cancel'],
-        },
-        '127.0.0.1',
       ),
     ).rejects.toThrow(BadRequestException);
 
@@ -270,13 +241,6 @@ describe('PlanService', () => {
       service.updateStatus(
         1,
         { status: PLAN_STATUS.BATAL },
-        {
-          id_user: 1,
-          username: 'supervisor',
-          role: { id: 1, name: 'Supervisor' },
-          permissions: ['plan:cancel'],
-        },
-        '127.0.0.1',
       ),
     ).rejects.toThrow('Kasbon Operasional update failed');
 
@@ -289,83 +253,6 @@ describe('PlanService', () => {
     expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
   });
 
-  it('rejects Sales from cancelling a plan even with plan:write', async () => {
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.BATAL },
-        {
-          id_user: 1,
-          username: 'sales',
-          role: { id: 1, name: 'Sales' },
-          permissions: ['plan:write', 'plan:cancel'],
-        },
-        '127.0.0.1',
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(tx.rencanaKanvas.findUniqueOrThrow).not.toHaveBeenCalled();
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
-  it('rejects Super Admin from cancelling a plan despite the guard bypass', async () => {
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.BATAL },
-        {
-          id_user: 1,
-          username: 'admin',
-          role: { id: 1, name: 'Super Admin' },
-          permissions: ['plan:cancel'],
-        },
-        '127.0.0.1',
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(tx.rencanaKanvas.findUniqueOrThrow).not.toHaveBeenCalled();
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
-  it('rejects Supervisor without plan:cancel permission', async () => {
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.BATAL },
-        {
-          id_user: 1,
-          username: 'supervisor',
-          role: { id: 1, name: 'Supervisor' },
-          permissions: ['plan:approve'],
-        },
-        '127.0.0.1',
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(tx.rencanaKanvas.findUniqueOrThrow).not.toHaveBeenCalled();
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
-  it('rejects Sales from approving a plan', async () => {
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.DISETUJUI },
-        {
-          id_user: 1,
-          username: 'sales',
-          role: { id: 2, name: 'sales' },
-          permissions: ['plan:read', 'plan:write'],
-        },
-        '127.0.0.1',
-      ),
-    ).rejects.toThrow(
-      'Hanya Supervisor dengan permission plan:approve yang dapat menyetujui Plan',
-    );
-
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
 it('allows Supervisor with plan:approve to approve a plan', async () => {
   tx.rencanaKanvas.update = jest.fn().mockResolvedValue({
     id_rencana: 1,
@@ -375,13 +262,6 @@ it('allows Supervisor with plan:approve to approve a plan', async () => {
   await service.updateStatus(
     1,
     { status: PLAN_STATUS.DISETUJUI },
-    {
-      id_user: 2,
-      username: 'supervisor',
-      role: { id: 3, name: 'Supervisor' },
-      permissions: ['plan:read', 'plan:approve'],
-    },
-    '127.0.0.1',
   );
 
   expect(tx.rencanaKanvas.update).toHaveBeenCalledWith({
@@ -403,13 +283,6 @@ it('allows Supervisor with plan:approve to approve a plan', async () => {
       service.updateStatus(
         1,
         { status: PLAN_STATUS.DISETUJUI },
-        {
-          id_user: 2,
-          username: 'supervisor',
-          role: { id: 3, name: 'Supervisor' },
-          permissions: ['plan:read', 'plan:write', 'plan:approve'],
-        },
-        '127.0.0.1',
       ),
     ).rejects.toThrow(
       'Plan yang sudah dibatalkan tidak dapat diubah',

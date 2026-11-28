@@ -38,6 +38,7 @@ const mutasiInclude = {
           status: true,
         },
       },
+      kondisi: true,
       batch: {
         select: {
           id_batch: true,
@@ -105,6 +106,35 @@ const mutasiInclude = {
       },
     },
   },
+  detailRetur: {
+    select: {
+      id_detail_retur: true,
+      qty: true,
+      harga: true,
+      retur: {
+        select: {
+          id_retur: true,
+          tanggal: true,
+          status: true,
+          jenis_transaksi: true,
+          id_rencana: true,
+          id_outlet: true,
+        },
+      },
+      produk: {
+        select: {
+          id_produk: true,
+          nama_produk: true,
+        },
+      },
+      batch: {
+        select: {
+          id_batch: true,
+          kode_batch: true,
+        },
+      },
+    },
+  },
   reversalOf: {
     select: {
       id_mutasi_stok_sales: true,
@@ -128,13 +158,15 @@ const mutasiInclude = {
 
 @Injectable()
 export class StokSalesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async findSaldo(query: FindStokSalesDto) {
-    const { id_rencana, id_batch, page, limit } = query;
+    const { id_rencana, id_batch, kondisi, page, limit } = query;
+
     const where: Prisma.StokSalesWhereInput = {
       ...(id_rencana !== undefined && { id_rencana }),
       ...(id_batch !== undefined && { id_batch }),
+      ...(kondisi !== undefined && { kondisi }),
     };
 
     const [items, total] = await Promise.all([
@@ -163,10 +195,16 @@ export class StokSalesService {
   }
 
   async findMutasi(query: FindStokSalesDto) {
-    const { id_rencana, id_batch, page, limit } = query;
+    const { id_rencana, id_batch, kondisi, page, limit } = query;
+
     const where: Prisma.MutasiStokSalesWhereInput = {
       ...(id_rencana !== undefined && { id_rencana }),
       ...(id_batch !== undefined && { id_batch }),
+      ...(kondisi !== undefined && {
+        stokSales: {
+          is: { kondisi },
+        },
+      }),
     };
 
     const [items, total] = await Promise.all([

@@ -12,7 +12,7 @@ import {
 
 @Injectable()
 export class KartuPiutangOutletService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async create(dto: CreateKartuPiutangOutletDto) {
     const invoice = await this.prisma.invoiceOutlet.findUnique({
@@ -23,9 +23,9 @@ export class KartuPiutangOutletService {
       throw new NotFoundException('Invoice tidak ditemukan');
     }
 
-    if (invoice.status === 'SAMPLE') {
+    if (invoice.status !== 'KREDIT') {
       throw new BadRequestException(
-        'Invoice SAMPLE tidak dapat digunakan untuk membuat piutang',
+        'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
       );
     }
 
@@ -71,6 +71,7 @@ export class KartuPiutangOutletService {
       include: {
         outlet: true,
         invoice: true,
+        pembayaranInvoice: true,
       },
     });
 
@@ -88,7 +89,27 @@ export class KartuPiutangOutletService {
     dto: UpdateKartuPiutangOutletDto,
   ) {
     const existing = await this.findOne(id);
+
+    if (existing.id_pembayaran !== null) {
+      throw new BadRequestException(
+        'Catatan piutang dari pembayaran harus diubah melalui data pembayaran',
+      );
+    }
+
+    if (existing.id_retur !== null) {
+      throw new BadRequestException(
+        'Catatan piutang dari retur harus diubah melalui data retur',
+      );
+    }
+
     const invoiceId = dto.id_invoice ?? existing.id_invoice;
+
+    if (invoiceId === null) {
+      throw new BadRequestException(
+        'Catatan piutang harus memiliki invoice',
+      );
+    }
+
     const invoice = await this.prisma.invoiceOutlet.findUnique({
       where: { id_invoice: invoiceId },
     });
@@ -97,9 +118,9 @@ export class KartuPiutangOutletService {
       throw new NotFoundException('Invoice tidak ditemukan');
     }
 
-    if (invoice.status === 'SAMPLE') {
+    if (invoice.status !== 'KREDIT') {
       throw new BadRequestException(
-        'Invoice SAMPLE tidak dapat digunakan untuk membuat piutang',
+        'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
       );
     }
 
@@ -143,7 +164,19 @@ export class KartuPiutangOutletService {
   }
 
   async remove(id: number) {
-    await this.findOne(id);
+    const existing = await this.findOne(id);
+
+    if (existing.id_pembayaran !== null) {
+      throw new BadRequestException(
+        'Catatan piutang dari pembayaran harus dihapus melalui data pembayaran',
+      );
+    }
+
+    if (existing.id_retur !== null) {
+      throw new BadRequestException(
+        'Catatan piutang dari retur harus dihapus melalui data retur',
+      );
+    }
 
     return this.prisma.kartuPiutangOutlet.delete({
       where: { id_piutang: id },

@@ -1,7 +1,6 @@
 
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,7 +11,6 @@ import {
   UpdatePlanDto,
   UpdateStatusPlanDto,
 } from './plan.dto';
-import { AuthenticatedUser } from 'src/common/interfaces/authenticated-user.interface';
 
 @Injectable()
 export class PlanService {
@@ -149,151 +147,127 @@ export class PlanService {
   async updateStatus(
     id: number,
     dto: UpdateStatusPlanDto,
-    user: AuthenticatedUser,
-    _ip: string,
   ) {
-    if (dto.status === PLAN_STATUS.BATAL) {
-      const roleName = user.role?.name.trim().toLowerCase();
-      if (
-        roleName !== 'supervisor' ||
-        !user.permissions.includes('plan:cancel')
-      ) {
-        throw new ForbiddenException(
-          'Hanya Supervisor dengan permission plan:cancel yang dapat membatalkan Plan',
-        );
-      }
-    }
+    {
 
-    return this.prisma.$transaction(async (tx) => {
-      const plan = await tx.rencanaKanvas.findUniqueOrThrow({
-        where: { id_rencana: id },
-      });
-
-      const nextStatus = dto.status;
-
-      if (plan.status === PLAN_STATUS.BATAL) {
-        throw new BadRequestException(
-          'Plan yang sudah dibatalkan tidak dapat diubah',
-        );
-      }
-
-      // APPROVAL PLAN
-      if (nextStatus === PLAN_STATUS.DISETUJUI) {
-        if (plan.status !== PLAN_STATUS.DRAFT) {
-          throw new BadRequestException(
-            'Hanya Plan berstatus DRAFT yang dapat disetujui',
-          );
-        }
-
-        const isSupervisor =
-          user.role?.name.toLowerCase() === 'supervisor';
-        const canApprove = user.permissions.includes('plan:approve');
-
-        if (!isSupervisor || !canApprove) {
-          throw new BadRequestException(
-            'Hanya Supervisor dengan permission plan:approve yang dapat menyetujui Plan',
-          );
-        }
-
-        // Approval hanya mengubah status Plan.
-        // Kasbon dibuat terpisah melalui Kasbon Terpadu.
-        return tx.rencanaKanvas.update({
+      return this.prisma.$transaction(async (tx) => {
+        const plan = await tx.rencanaKanvas.findUniqueOrThrow({
           where: { id_rencana: id },
-          data: { status: PLAN_STATUS.DISETUJUI },
-        });
-      }
-
-      // PEMBATALAN PLAN
-      if (nextStatus === PLAN_STATUS.BATAL) {
-        if (
-          plan.status !== PLAN_STATUS.DRAFT &&
-          plan.status !== PLAN_STATUS.DISETUJUI
-        ) {
-          throw new BadRequestException(
-            'Status Plan ini tidak dapat dibatalkan',
-          );
-        }
-
-        // Periksa Kasbon Produk yang terhubung.
-        const kasbonProduk = await tx.kasbonProduk.findUnique({
-          where: { id_rencana: id },
-          select: {
-            id_kasbon_produk: true,
-            status: true,
-          },
         });
 
-        // Periksa Kasbon Operasional yang terhubung.
-        const kasbonOperasional = await tx.kasbonOperasional.findUnique({
-          where: { id_rencana: id },
-          select: {
-            id_kasbon_operasional: true,
-            status: true,
-          },
-        });
+        const nextStatus = dto.status;
 
-        const kasbonProdukBelumDibatalkan =
-          kasbonProduk &&
-          kasbonProduk.status !== 'DRAFT' &&
-          kasbonProduk.status !== 'BATAL';
-
-        const kasbonOperasionalBelumDibatalkan =
-          kasbonOperasional &&
-          kasbonOperasional.status !== 'DRAFT' &&
-          kasbonOperasional.status !== 'BATAL';
-
-        if (
-          kasbonProdukBelumDibatalkan ||
-          kasbonOperasionalBelumDibatalkan
-        ) {
+        if (plan.status === PLAN_STATUS.BATAL) {
           throw new BadRequestException(
-            'Plan tidak dapat dibatalkan karena Kasbon terkait sudah diproses. Batalkan Kasbon melalui proses masing-masing terlebih dahulu.',
+            'Plan yang sudah dibatalkan tidak dapat diubah',
           );
         }
 
-        if (kasbonProduk?.status === 'DRAFT') {
-          const kasbonProdukUpdate = await tx.kasbonProduk.updateMany({
-            where: {
-              id_kasbon_produk: kasbonProduk.id_kasbon_produk,
-              status: 'DRAFT',
-            },
-            data: { status: 'BATAL' },
-          });
-
-          if (kasbonProdukUpdate.count !== 1) {
+        // APPROVAL PLAN
+        if (nextStatus === PLAN_STATUS.DISETUJUI) {
+          if (plan.status !== PLAN_STATUS.DRAFT) {
             throw new BadRequestException(
-              'Status Kasbon Produk berubah. Muat ulang data dan coba lagi.',
+              'Hanya Plan berstatus DRAFT yang dapat disetujui',
             );
           }
+
+          return tx.rencanaKanvas.update({
+            where: { id_rencana: id },
+            data: { status: PLAN_STATUS.DISETUJUI },
+          });
         }
 
-        if (kasbonOperasional?.status === 'DRAFT') {
-          const kasbonOperasionalUpdate =
-            await tx.kasbonOperasional.updateMany({
+        if (nextStatus === PLAN_STATUS.BATAL) {
+          if (
+            plan.status !== PLAN_STATUS.DRAFT &&
+            plan.status !== PLAN_STATUS.DISETUJUI
+          ) {
+            throw new BadRequestException(
+              'Status Plan ini tidak dapat dibatalkan',
+            );
+          }
+
+          // Periksa Kasbon Produk yang terhubung.
+          const kasbonProduk = await tx.kasbonProduk.findUnique({
+            where: { id_rencana: id },
+            select: {
+              id_kasbon_produk: true,
+              status: true,
+            },
+          });
+
+          // Periksa Kasbon Operasional yang terhubung.
+          const kasbonOperasional = await tx.kasbonOperasional.findUnique({
+            where: { id_rencana: id },
+            select: {
+              id_kasbon_operasional: true,
+              status: true,
+            },
+          });
+
+          const kasbonProdukBelumDibatalkan =
+            kasbonProduk &&
+            kasbonProduk.status !== 'DRAFT' &&
+            kasbonProduk.status !== 'BATAL';
+
+          const kasbonOperasionalBelumDibatalkan =
+            kasbonOperasional &&
+            kasbonOperasional.status !== 'DRAFT' &&
+            kasbonOperasional.status !== 'BATAL';
+
+          if (
+            kasbonProdukBelumDibatalkan ||
+            kasbonOperasionalBelumDibatalkan
+          ) {
+            throw new BadRequestException(
+              'Plan tidak dapat dibatalkan karena Kasbon terkait sudah diproses. Batalkan Kasbon melalui proses masing-masing terlebih dahulu.',
+            );
+          }
+
+          if (kasbonProduk?.status === 'DRAFT') {
+            const kasbonProdukUpdate = await tx.kasbonProduk.updateMany({
               where: {
-                id_kasbon_operasional:
-                  kasbonOperasional.id_kasbon_operasional,
+                id_kasbon_produk: kasbonProduk.id_kasbon_produk,
                 status: 'DRAFT',
               },
               data: { status: 'BATAL' },
             });
 
-          if (kasbonOperasionalUpdate.count !== 1) {
-            throw new BadRequestException(
-              'Status Kasbon Operasional berubah. Muat ulang data dan coba lagi.',
-            );
+            if (kasbonProdukUpdate.count !== 1) {
+              throw new BadRequestException(
+                'Status Kasbon Produk berubah. Muat ulang data dan coba lagi.',
+              );
+            }
           }
+
+          if (kasbonOperasional?.status === 'DRAFT') {
+            const kasbonOperasionalUpdate =
+              await tx.kasbonOperasional.updateMany({
+                where: {
+                  id_kasbon_operasional:
+                    kasbonOperasional.id_kasbon_operasional,
+                  status: 'DRAFT',
+                },
+                data: { status: 'BATAL' },
+              });
+
+            if (kasbonOperasionalUpdate.count !== 1) {
+              throw new BadRequestException(
+                'Status Kasbon Operasional berubah. Muat ulang data dan coba lagi.',
+              );
+            }
+          }
+
+          return tx.rencanaKanvas.update({
+            where: { id_rencana: id },
+            data: { status: PLAN_STATUS.BATAL },
+          });
         }
 
-        return tx.rencanaKanvas.update({
-          where: { id_rencana: id },
-          data: { status: PLAN_STATUS.BATAL },
-        });
-      }
-
-      throw new BadRequestException(
-        'Transisi status Plan ini belum diizinkan',
-      );
-    });
+        throw new BadRequestException(
+          'Transisi status Plan ini belum diizinkan',
+        );
+      });
+    }
   }
 }

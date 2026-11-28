@@ -11,7 +11,13 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { PermissionsGuard } from '../../common/guards/permission.guard';
@@ -24,24 +30,33 @@ import {
   UpdateTipeHargaDto,
 } from './dto/create-tipe-harga.dto';
 
+@ApiTags('Master Tipe Harga')
+@ApiBearerAuth()
 @Controller('master/tipe-harga')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class TipeHargaController {
   constructor(private readonly tipeHargaService: TipeHargaService) {}
 
   @Get()
+  @ApiOperation({ summary: 'Mengambil daftar Tipe Harga' })
+  @ApiResponse({ status: 200, description: 'Berhasil mengambil daftar Tipe Harga' })
   @RequirePermission('tipe-harga:read')
   findAll() {
     return this.tipeHargaService.findAll();
   }
 
   @Get(':id')
+  @ApiOperation({ summary: 'Mengambil detail Tipe Harga' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Tipe Harga' })
+  @ApiResponse({ status: 200, description: 'Berhasil mengambil detail Tipe Harga' })
   @RequirePermission('tipe-harga:read')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.tipeHargaService.findOne(id);
   }
 
   @Post()
+  @ApiOperation({ summary: 'Membuat Tipe Harga Baru' })
+  @ApiResponse({ status: 201, description: 'Tipe Harga berhasil dibuat' })
   @RequirePermission('tipe-harga:write')
   create(
     @Body() dto: CreateTipeHargaDto,
@@ -52,6 +67,9 @@ export class TipeHargaController {
   }
 
   @Patch(':id')
+  @ApiOperation({ summary: 'Memperbarui Tipe Harga' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Tipe Harga' })
+  @ApiResponse({ status: 200, description: 'Tipe Harga berhasil diperbarui' })
   @RequirePermission('tipe-harga:write')
   update(
     @Param('id', ParseIntPipe) id: number,
@@ -63,6 +81,9 @@ export class TipeHargaController {
   }
 
   @Delete(':id')
+  @ApiOperation({ summary: 'Menghapus Tipe Harga' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Tipe Harga' })
+  @ApiResponse({ status: 200, description: 'Tipe Harga berhasil dihapus' })
   @RequirePermission('tipe-harga:write')
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.tipeHargaService.remove(id);

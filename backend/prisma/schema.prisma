@@ -12,6 +12,7 @@ enum StatusKasbon {
   BATAL
   REVISI
   ONLOADING
+  SELESAI
 }
 
 enum SourceTypeProdukIn {
@@ -31,9 +32,19 @@ enum StatusProdukIn {
   BATAL
 }
 
+enum StatusDetailProdukIn {
+  AKTIF
+  DIBATALKAN
+}
+
 enum JenisMutasiStokSales {
   MASUK
   KELUAR
+}
+
+enum KondisiStokSales {
+  NORMAL
+  RETUR
 }
 
 // ===== USER & KARYAWAN =====
@@ -43,12 +54,13 @@ model User {
   username String @unique @db.VarChar(50)
   password String @db.VarChar(255)
 
-  role String @db.VarChar(20)
+  role String @db.VarChar(50)
 
   role_id      Int?
   roleRelation Role? @relation(fields: [role_id], references: [id])
 
-  karyawan Karyawan?
+  karyawan          Karyawan?
+  salesKanvasVisits SalesKanvasVisit[]
 
   @@map("user")
 }
@@ -107,6 +119,8 @@ model Outlet {
   detailRencanaKanvas DetailRencanaKanvas[]
   invoiceOutlet       InvoiceOutlet[]
   kartuPiutangOutlet  KartuPiutangOutlet[]
+  returProduk         InvoiceReturProduk[]
+  salesKanvasVisits   SalesKanvasVisit[]
 
   @@map("outlet")
 }
@@ -139,6 +153,7 @@ model Produk {
   detailInvoiceOutlet      DetailInvoiceOutlet[]
   detailInvoiceReturProduk DetailInvoiceReturProduk[]
   batchProduk              BatchProduk[]
+  detailSettlementProduk   DetailSettlementProduk[]
 
   @@map("produk")
 }
@@ -166,17 +181,19 @@ model RencanaKanvas {
   id_kendaraan Int
   id_wilayah   Int
   tanggal      DateTime @db.Date
-  status String @db.VarChar(20)
+  status       String   @db.VarChar(20)
 
-  karyawan      Karyawan              @relation(fields: [id_karyawan], references: [id_karyawan])
-  kendaraan     Kendaraan             @relation(fields: [id_kendaraan], references: [id_kendaraan])
-  wilayahKanvas WilayahKanvas         @relation(fields: [id_wilayah], references: [id_wilayah])
-  detailRencana DetailRencanaKanvas[]
-  produkOut     ProdukOut[]
-  invoiceOutlet InvoiceOutlet[]
+  karyawan          Karyawan              @relation(fields: [id_karyawan], references: [id_karyawan])
+  kendaraan         Kendaraan             @relation(fields: [id_kendaraan], references: [id_kendaraan])
+  wilayahKanvas     WilayahKanvas         @relation(fields: [id_wilayah], references: [id_wilayah])
+  detailRencana     DetailRencanaKanvas[]
+  produkOut         ProdukOut[]
+  invoiceOutlet     InvoiceOutlet[]
   kasbonProduk      KasbonProduk?
   kasbonOperasional KasbonOperasional?
   stokSales         StokSales[]           @relation("StokSalesPlan")
+  returProduk       InvoiceReturProduk[]
+  settlementProduk  SettlementProduk?
 
   @@map("rencana_kanvas")
 }
@@ -198,17 +215,17 @@ model DetailRencanaKanvas {
 // ===== KASBON PRODUK =====
 
 model KasbonProduk {
-  id_kasbon_produk Int      @id @default(autoincrement())
+  id_kasbon_produk Int          @id @default(autoincrement())
   id_karyawan      Int
-  tanggal          DateTime @db.Date
-  status StatusKasbon @default(DRAFT)
-  keterangan       String?  @db.VarChar(255)
+  tanggal          DateTime     @db.Date
+  status           StatusKasbon @default(DRAFT)
+  keterangan       String?      @db.VarChar(255)
 
   karyawan           Karyawan             @relation(fields: [id_karyawan], references: [id_karyawan])
   detailKasbonProduk DetailKasbonProduk[]
 
-  id_rencana Int? @unique
-  produkOut ProdukOut?
+  id_rencana Int?       @unique
+  produkOut  ProdukOut?
 
   rencanaKanvas RencanaKanvas? @relation(fields: [id_rencana], references: [id_rencana])
 
@@ -232,12 +249,15 @@ model DetailKasbonProduk {
 // ===== KASBON OPERASIONAL =====
 
 model KasbonOperasional {
-  id_kasbon_operasional Int      @id @default(autoincrement())
+  id_kasbon_operasional Int          @id @default(autoincrement())
   id_karyawan           Int
-  tanggal               DateTime @db.Date
-  jumlah                Decimal  @db.Decimal(14, 2)
-  keterangan            String?  @db.VarChar(255)
-  status StatusKasbon @default(DRAFT)
+  tanggal               DateTime     @db.Date
+  jumlah                Decimal      @db.Decimal(14, 2)
+  total_pengeluaran     Decimal?     @db.Decimal(14, 2)
+  sisa_uang             Decimal?     @db.Decimal(14, 2)
+  tanggal_settlement    DateTime?    @db.Date
+  keterangan            String?      @db.VarChar(255)
+  status                StatusKasbon @default(DRAFT)
 
   karyawan Karyawan @relation(fields: [id_karyawan], references: [id_karyawan])
 
@@ -251,11 +271,11 @@ model KasbonOperasional {
 // ===== PRODUK OUT =====
 
 model ProdukOut {
-  id_produk_out Int      @id @default(autoincrement())
+  id_produk_out Int                  @id @default(autoincrement())
   id_rencana    Int
   id_gudang     Int
-  tanggal       DateTime @db.Date
-  status        String   @db.VarChar(20)
+  tanggal       DateTime             @db.Date
+  status        String               @db.VarChar(20)
   source_type   SourceTypeProdukOut?
 
   id_kasbon_produk Int? @unique
@@ -263,8 +283,8 @@ model ProdukOut {
   rencanaKanvas   RencanaKanvas     @relation(fields: [id_rencana], references: [id_rencana])
   gudang          Gudang            @relation(fields: [id_gudang], references: [id_gudang])
   detailProdukOut DetailProdukOut[]
-  kasbonProduk KasbonProduk? @relation(fields: [id_kasbon_produk], references: [id_kasbon_produk])
-  mutasiBatch MutasiBatch[]
+  kasbonProduk    KasbonProduk?     @relation(fields: [id_kasbon_produk], references: [id_kasbon_produk])
+  mutasiBatch     MutasiBatch[]
 
   @@map("produk_out")
 }
@@ -278,9 +298,9 @@ model DetailProdukOut {
   id_batch      Int
   qty           Int
 
-  produkOut ProdukOut   @relation(fields: [id_produk_out], references: [id_produk_out])
-  produk    Produk      @relation(fields: [id_produk], references: [id_produk])
-  batch     BatchProduk @relation(fields: [id_batch], references: [id_batch])
+  produkOut             ProdukOut         @relation(fields: [id_produk_out], references: [id_produk_out])
+  produk                Produk            @relation(fields: [id_produk], references: [id_produk])
+  batch                 BatchProduk       @relation(fields: [id_batch], references: [id_batch])
   mutasiStokSalesSource MutasiStokSales[] @relation("ProdukOutMutasiStokSalesSource")
   detailProdukInRetur   DetailProdukIn[]  @relation("ProdukInReturProdukOut")
 
@@ -305,13 +325,13 @@ model ProdukHarga {
 // ===== PRODUK IN =====
 
 model ProdukIn {
-  id_produk_in    Int      @id @default(autoincrement())
+  id_produk_in    Int                 @id @default(autoincrement())
   id_gudang       Int
-  tanggal         DateTime @db.Date
-  jenis_transaksi String   @db.VarChar(30)
+  tanggal         DateTime            @db.Date
+  jenis_transaksi String              @db.VarChar(30)
   source_type     SourceTypeProdukIn?
-  status          StatusProdukIn @default(POSTED)
-  keterangan      String?  @db.VarChar(255)
+  status          StatusProdukIn      @default(POSTED)
+  keterangan      String?             @db.VarChar(255)
 
   gudang         Gudang           @relation(fields: [id_gudang], references: [id_gudang])
   detailProdukIn DetailProdukIn[]
@@ -322,17 +342,18 @@ model ProdukIn {
 // ===== DETAIL PRODUK IN =====
 
 model DetailProdukIn {
-  id_detail_in Int @id @default(autoincrement())
-  id_produk_in Int
-  id_produk    Int
-  id_batch     Int
+  id_detail_in  Int                  @id @default(autoincrement())
+  id_produk_in  Int
+  id_produk     Int
+  id_batch      Int
   id_detail_out Int?
-  qty          Int
+  qty           Int
+  status        StatusDetailProdukIn @default(AKTIF)
 
-  produkIn ProdukIn    @relation(fields: [id_produk_in], references: [id_produk_in])
-  produk   Produk      @relation(fields: [id_produk], references: [id_produk])
-  batch    BatchProduk @relation(fields: [id_batch], references: [id_batch])
-  detailProdukOut DetailProdukOut? @relation("ProdukInReturProdukOut", fields: [id_detail_out, id_produk, id_batch], references: [id_detail_out, id_produk, id_batch], onDelete: Restrict, onUpdate: Cascade)
+  produkIn               ProdukIn          @relation(fields: [id_produk_in], references: [id_produk_in])
+  produk                 Produk            @relation(fields: [id_produk], references: [id_produk])
+  batch                  BatchProduk       @relation(fields: [id_batch], references: [id_batch])
+  detailProdukOut        DetailProdukOut?  @relation("ProdukInReturProdukOut", fields: [id_detail_out, id_produk, id_batch], references: [id_detail_out, id_produk, id_batch], onDelete: Restrict, onUpdate: Cascade)
   mutasiBatchSources     MutasiBatch[]
   mutasiStokSalesSources MutasiStokSales[]
 
@@ -343,42 +364,42 @@ model DetailProdukIn {
 // ===== MUTASI BATCH =====
 
 model MutasiBatch {
-  id_mutasi   Int      @id @default(autoincrement())
-  id_produk   Int
-  id_gudang   Int
-  id_batch    Int
-  id_produk_out Int?
-  id_detail_in Int?
+  id_mutasi      Int      @id @default(autoincrement())
+  id_produk      Int
+  id_gudang      Int
+  id_batch       Int
+  id_produk_out  Int?
+  id_detail_in   Int?
   reversal_of_id Int?
-  tanggal     DateTime @db.Date
-  stok_masuk  Int
-  stok_keluar Int
-  keterangan  String?  @db.VarChar(255)
+  tanggal        DateTime @db.Date
+  stok_masuk     Int
+  stok_keluar    Int
+  keterangan     String?  @db.VarChar(255)
 
-  produk Produk      @relation(fields: [id_produk], references: [id_produk])
-  gudang Gudang      @relation(fields: [id_gudang], references: [id_gudang])
-  batch  BatchProduk @relation(fields: [id_batch], references: [id_batch])
-  produkOut ProdukOut? @relation(fields: [id_produk_out], references: [id_produk_out])
+  produk         Produk          @relation(fields: [id_produk], references: [id_produk])
+  gudang         Gudang          @relation(fields: [id_gudang], references: [id_gudang])
+  batch          BatchProduk     @relation(fields: [id_batch], references: [id_batch])
+  produkOut      ProdukOut?      @relation(fields: [id_produk_out], references: [id_produk_out])
   detailProdukIn DetailProdukIn? @relation(fields: [id_detail_in], references: [id_detail_in], onDelete: Restrict)
-  reversalOf MutasiBatch? @relation("MutasiBatchReversal", fields: [reversal_of_id], references: [id_mutasi], onDelete: Restrict)
-  reversals MutasiBatch[] @relation("MutasiBatchReversal")
+  reversalOf     MutasiBatch?    @relation("MutasiBatchReversal", fields: [reversal_of_id], references: [id_mutasi], onDelete: Restrict)
+  reversals      MutasiBatch[]   @relation("MutasiBatchReversal")
 
+  @@unique([reversal_of_id])
   @@index([id_produk_out])
   @@index([id_detail_in])
-  @@unique([reversal_of_id])
-
   @@map("mutasi_batch")
 }
 
 // ===== INVOICE OUTLET =====
 
 model InvoiceOutlet {
-  id_invoice Int      @id @default(autoincrement())
-  id_outlet  Int
-  id_rencana Int
-  tanggal    DateTime @db.Date
-  total      Decimal  @db.Decimal(14, 2)
-  status     String   @db.VarChar(20)
+  id_invoice      Int      @id @default(autoincrement())
+  id_outlet       Int
+  id_rencana      Int
+  tanggal         DateTime @db.Date
+  total           Decimal  @db.Decimal(14, 2)
+  status          String   @db.VarChar(20)
+  jenis_transaksi String?  @db.VarChar(20)
 
   outlet            Outlet                @relation(fields: [id_outlet], references: [id_outlet])
   rencanaKanvas     RencanaKanvas         @relation(fields: [id_rencana], references: [id_rencana])
@@ -401,9 +422,9 @@ model DetailInvoiceOutlet {
   harga             Decimal @db.Decimal(14, 2)
   subtotal          Decimal @db.Decimal(14, 2)
 
-  invoice InvoiceOutlet @relation(fields: [id_invoice], references: [id_invoice])
-  produk  Produk        @relation(fields: [id_produk], references: [id_produk])
-  batch   BatchProduk   @relation(fields: [id_batch], references: [id_batch])
+  invoice               InvoiceOutlet     @relation(fields: [id_invoice], references: [id_invoice])
+  produk                Produk            @relation(fields: [id_produk], references: [id_produk])
+  batch                 BatchProduk       @relation(fields: [id_batch], references: [id_batch])
   mutasiStokSalesSource MutasiStokSales[] @relation("InvoiceMutasiStokSalesSource")
 
   @@map("detail_invoice_outlet")
@@ -412,14 +433,20 @@ model DetailInvoiceOutlet {
 // ===== INVOICE RETUR PRODUK =====
 
 model InvoiceReturProduk {
-  id_retur   Int      @id @default(autoincrement())
-  id_invoice Int
-  tanggal    DateTime @db.Date
-  alasan     String?  @db.VarChar(255)
-  status     String   @db.VarChar(20)
+  id_retur        Int      @id @default(autoincrement())
+  id_invoice      Int?
+  id_outlet       Int
+  tanggal         DateTime @db.Date
+  alasan          String?  @db.VarChar(255)
+  status          String   @db.VarChar(20)
+  jenis_transaksi String   @db.VarChar(20)
+  id_rencana      Int
 
-  invoice     InvoiceOutlet              @relation(fields: [id_invoice], references: [id_invoice])
-  detailRetur DetailInvoiceReturProduk[]
+  invoice       InvoiceOutlet?             @relation(fields: [id_invoice], references: [id_invoice])
+  outlet        Outlet                     @relation(fields: [id_outlet], references: [id_outlet])
+  detailRetur   DetailInvoiceReturProduk[]
+  kartuPiutang  KartuPiutangOutlet?
+  rencanaKanvas RencanaKanvas              @relation(fields: [id_rencana], references: [id_rencana], onDelete: Restrict)
 
   @@map("invoice_retur_produk")
 }
@@ -434,9 +461,10 @@ model DetailInvoiceReturProduk {
   qty             Int
   harga           Decimal @db.Decimal(14, 2)
 
-  retur  InvoiceReturProduk @relation(fields: [id_retur], references: [id_retur])
-  produk Produk             @relation(fields: [id_produk], references: [id_produk])
-  batch  BatchProduk        @relation(fields: [id_batch], references: [id_batch])
+  retur           InvoiceReturProduk @relation(fields: [id_retur], references: [id_retur])
+  produk          Produk             @relation(fields: [id_produk], references: [id_produk])
+  batch           BatchProduk        @relation(fields: [id_batch], references: [id_batch])
+  mutasiStokSales MutasiStokSales[]
 
   @@map("detail_invoice_retur_produk")
 }
@@ -444,16 +472,20 @@ model DetailInvoiceReturProduk {
 // ===== KARTU PIUTANG OUTLET =====
 
 model KartuPiutangOutlet {
-  id_piutang Int      @id @default(autoincrement())
-  id_outlet  Int
-  id_invoice Int
-  tanggal    DateTime @db.Date
-  debit      Decimal  @db.Decimal(14, 2)
-  kredit     Decimal  @db.Decimal(14, 2)
-  keterangan String?  @db.VarChar(255)
+  id_piutang    Int      @id @default(autoincrement())
+  id_outlet     Int
+  id_invoice    Int?
+  id_retur      Int?     @unique
+  tanggal       DateTime @db.Date
+  debit         Decimal  @db.Decimal(14, 2)
+  kredit        Decimal  @db.Decimal(14, 2)
+  keterangan    String?  @db.VarChar(255)
+  id_pembayaran Int?     @unique
 
-  outlet  Outlet        @relation(fields: [id_outlet], references: [id_outlet])
-  invoice InvoiceOutlet @relation(fields: [id_invoice], references: [id_invoice])
+  pembayaranInvoice PembayaranInvoice?  @relation(fields: [id_pembayaran], references: [id_pembayaran], onDelete: Restrict)
+  outlet            Outlet              @relation(fields: [id_outlet], references: [id_outlet])
+  invoice           InvoiceOutlet?      @relation(fields: [id_invoice], references: [id_invoice])
+  retur             InvoiceReturProduk? @relation(fields: [id_retur], references: [id_retur])
 
   @@map("kartu_piutang_outlet")
 }
@@ -467,7 +499,8 @@ model PembayaranInvoice {
   jumlah        Decimal  @db.Decimal(14, 2)
   metode        String   @db.VarChar(30)
 
-  invoice InvoiceOutlet @relation(fields: [id_invoice], references: [id_invoice])
+  invoice      InvoiceOutlet       @relation(fields: [id_invoice], references: [id_invoice])
+  kartuPiutang KartuPiutangOutlet?
 
   @@map("pembayaran_invoice")
 }
@@ -475,9 +508,9 @@ model PembayaranInvoice {
 // ===== BATCH PRODUK =====
 
 model BatchProduk {
-  id_batch     Int       @id @default(autoincrement())
+  id_batch     Int      @id @default(autoincrement())
   id_produk    Int
-  kode_batch   String?   @db.VarChar(50)
+  kode_batch   String?  @db.VarChar(50)
   expired_date DateTime @db.Date
   stok         Int
 
@@ -507,18 +540,19 @@ model StokGudang {
 }
 
 model StokSales {
-  id_stok_sales Int      @id @default(autoincrement())
+  id_stok_sales Int              @id @default(autoincrement())
   id_rencana    Int
   id_batch      Int
-  stok          Int      @default(0)
-  created_at    DateTime @default(now()) @db.Timestamp(3)
-  updated_at    DateTime @updatedAt @db.Timestamp(3)
+  kondisi       KondisiStokSales @default(NORMAL)
+  stok          Int              @default(0)
+  created_at    DateTime         @default(now()) @db.Timestamp(3)
+  updated_at    DateTime         @updatedAt @db.Timestamp(3)
 
   rencanaKanvas RencanaKanvas     @relation("StokSalesPlan", fields: [id_rencana], references: [id_rencana], onDelete: Restrict)
   batch         BatchProduk       @relation("StokSalesBatch", fields: [id_batch], references: [id_batch], onDelete: Restrict)
   mutasi        MutasiStokSales[] @relation("StokSalesLedger")
 
-  @@unique([id_rencana, id_batch])
+  @@unique([id_rencana, id_batch, kondisi])
   @@map("stok_sales")
 }
 
@@ -526,6 +560,7 @@ model MutasiStokSales {
   id_mutasi_stok_sales Int                  @id @default(autoincrement())
   id_rencana           Int
   id_batch             Int
+  kondisi              KondisiStokSales     @default(NORMAL)
   jenis                JenisMutasiStokSales
   qty                  Int
   id_detail_out        Int?
@@ -535,21 +570,23 @@ model MutasiStokSales {
   idempotency_key      String               @unique @db.VarChar(128)
   keterangan           String?              @db.VarChar(255)
   created_at           DateTime             @default(now()) @db.Timestamp(3)
+  id_detail_retur      Int?
 
-  stokSales StokSales @relation("StokSalesLedger", fields: [id_rencana, id_batch], references: [id_rencana, id_batch], onDelete: Restrict)
+  stokSales StokSales @relation("StokSalesLedger", fields: [id_rencana, id_batch, kondisi], references: [id_rencana, id_batch, kondisi], onDelete: Restrict)
 
   detailProdukOut DetailProdukOut?     @relation("ProdukOutMutasiStokSalesSource", fields: [id_detail_out], references: [id_detail_out], onDelete: Restrict)
   detailInvoice   DetailInvoiceOutlet? @relation("InvoiceMutasiStokSalesSource", fields: [id_detail_invoice], references: [id_detail_invoice], onDelete: Restrict)
   detailProdukIn  DetailProdukIn?      @relation(fields: [id_detail_in], references: [id_detail_in], onDelete: Restrict)
 
-  reversalOf MutasiStokSales?  @relation("StokSalesReversal", fields: [reversal_of_id], references: [id_mutasi_stok_sales], onDelete: Restrict)
-  reversals  MutasiStokSales[] @relation("StokSalesReversal")
+  reversalOf  MutasiStokSales?          @relation("StokSalesReversal", fields: [reversal_of_id], references: [id_mutasi_stok_sales], onDelete: Restrict)
+  reversals   MutasiStokSales[]         @relation("StokSalesReversal")
+  detailRetur DetailInvoiceReturProduk? @relation(fields: [id_detail_retur], references: [id_detail_retur], onDelete: Restrict)
 
-  @@index([id_rencana, id_batch, created_at])
+  @@unique([reversal_of_id])
+  @@index([id_rencana, id_batch, kondisi, created_at])
   @@index([id_detail_out])
   @@index([id_detail_invoice])
   @@index([id_detail_in])
-  @@unique([reversal_of_id])
   @@map("mutasi_stok_sales")
 }
 
@@ -587,4 +624,60 @@ model PermissionRole {
 
   @@id([permission_id, role_id])
   @@map("permission_role")
+}
+
+model SettlementProduk {
+  id_settlement Int      @id @default(autoincrement())
+  id_rencana    Int      @unique
+  tanggal       DateTime @db.Date
+  catatan       String?  @db.VarChar(255)
+  created_at    DateTime @default(now())
+
+  rencanaKanvas RencanaKanvas            @relation(fields: [id_rencana], references: [id_rencana])
+  detail        DetailSettlementProduk[]
+
+  @@map("settlement_produk")
+}
+
+model DetailSettlementProduk {
+  id_detail_settlement Int @id @default(autoincrement())
+  id_settlement        Int
+  id_produk            Int
+
+  qty_kasbon        Int
+  qty_tunai         Int
+  qty_kredit        Int
+  qty_sample        Int
+  qty_sisa_teoritis Int
+  qty_sisa_aktual   Int
+  selisih           Int
+
+  catatan String? @db.VarChar(255)
+
+  settlement SettlementProduk @relation(fields: [id_settlement], references: [id_settlement])
+  produk     Produk           @relation(fields: [id_produk], references: [id_produk])
+
+  @@unique([id_settlement, id_produk])
+  @@map("detail_settlement_produk")
+}
+
+// ===== SALES KANVAS VISIT =====
+
+model SalesKanvasVisit {
+  id_visit        Int      @id @default(autoincrement())
+  id_outlet       Int
+  tanggal         DateTime @db.Date
+  status          String   @db.VarChar(20)
+  catatan         String?  @db.VarChar(255)
+  idempotency_key String?  @unique @db.VarChar(128)
+  created_at      DateTime @default(now()) @db.Timestamp(3)
+  updated_at      DateTime @updatedAt @db.Timestamp(3)
+  id_user         Int
+  ip              String
+
+  outlet Outlet @relation(fields: [id_outlet], references: [id_outlet])
+  user   User   @relation(fields: [id_user], references: [id_user])
+
+  @@index([tanggal])
+  @@map("sales_kanvas_visit")
 }

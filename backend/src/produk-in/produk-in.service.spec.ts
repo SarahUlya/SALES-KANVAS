@@ -4,6 +4,9 @@ import { ProdukInService } from './produk-in.service';
 import { CreateProdukInDto } from './dto/create-produk-in.dto';
 
 type MockTransaction = {
+  gudang: {
+    findUnique: jest.Mock;
+  };
   batchProduk: {
     findUnique: jest.Mock;
     updateMany: jest.Mock;
@@ -13,6 +16,8 @@ type MockTransaction = {
   };
   detailProdukIn: {
     aggregate: jest.Mock;
+    create: jest.Mock;
+    updateMany: jest.Mock;
   };
   produkIn: {
     create: jest.Mock;
@@ -38,6 +43,12 @@ type MockTransaction = {
 };
 
 const makeTransaction = (): MockTransaction => ({
+  gudang: {
+    findUnique: jest.fn().mockResolvedValue({
+      id_gudang: 1,
+      nama_gudang: 'Gudang Retur',
+    }),
+  },
   batchProduk: {
     findUnique: jest.fn(),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -47,6 +58,13 @@ const makeTransaction = (): MockTransaction => ({
   },
   detailProdukIn: {
     aggregate: jest.fn().mockResolvedValue({ _sum: { qty: 0 } }),
+    create: jest.fn().mockImplementation(({ data }) =>
+      Promise.resolve({
+        id_detail_in: 201,
+        ...data,
+      }),
+    ),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
   produkIn: {
     create: jest
@@ -88,11 +106,13 @@ const makeTransaction = (): MockTransaction => ({
           id_produk: 10,
           id_batch: 11,
           qty: 5,
+          status: 'AKTIF',
           mutasiBatchSources: [
             {
               id_mutasi: 300,
               stok_masuk: 5,
               stok_keluar: 0,
+              id_detail_in: 200,
               reversal_of_id: null,
               reversals: [],
             },
@@ -119,6 +139,7 @@ const makeTransaction = (): MockTransaction => ({
               id_mutasi: 300,
               stok_masuk: 5,
               stok_keluar: 0,
+              id_detail_in: 200,
               reversal_of_id: null,
               reversals: [],
             },
@@ -144,7 +165,7 @@ const makeTransaction = (): MockTransaction => ({
 
 const makeDto = (
   detailProdukIn: CreateProdukInDto['detailProdukIn'],
-  source_type?: CreateProdukInDto['source_type'],
+  source_type: CreateProdukInDto['source_type'] = 'PRODUKSI',
 ): CreateProdukInDto => ({
   id_gudang: 1,
   tanggal: '2026-10-26',
@@ -412,6 +433,29 @@ describe('ProdukInService', () => {
     expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
   });
 
+  it('rejects SALES_KANVAS return to a warehouse other than Gudang Retur', async () => {
+    tx.gudang.findUnique.mockResolvedValue({
+      id_gudang: 1,
+      nama_gudang: 'Gudang Jajan',
+    });
+
+    await expect(
+      service.create(
+        makeDto(
+          [{ id_produk: 1, id_batch: 10, id_detail_out: 77, qty: 2 }],
+          'SALES_KANVAS',
+        ),
+      ),
+    ).rejects.toThrow(
+      'Retur SALES_KANVAS hanya boleh masuk ke Gudang Retur',
+    );
+
+    expect(tx.produkIn.create).not.toHaveBeenCalled();
+    expect(tx.stokGudang.upsert).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+  });
+
   it('creates a SALES_KANVAS return using server-derived source data', async () => {
     tx.$queryRaw.mockResolvedValue([{ id_detail_out: 77 }]);
     tx.detailProdukOut.findMany.mockResolvedValue([makeKanvasSource()]);
@@ -427,6 +471,7 @@ describe('ProdukInService', () => {
     expect(tx.detailProdukIn.aggregate).toHaveBeenCalledWith({
       where: {
         id_detail_out: 77,
+        status: 'AKTIF',
         produkIn: { status: 'POSTED' },
       },
       _sum: { qty: true },
@@ -453,6 +498,7 @@ describe('ProdukInService', () => {
       where: {
         id_rencana: 9,
         id_batch: 10,
+        kondisi: 'RETUR',
         stok: { gte: 2 },
       },
       data: { stok: { decrement: 2 } },
@@ -473,6 +519,7 @@ describe('ProdukInService', () => {
       data: {
         id_rencana: 9,
         id_batch: 10,
+        kondisi: 'RETUR',
         jenis: 'KELUAR',
         qty: 2,
         id_detail_in: 200,
@@ -737,16 +784,10 @@ describe('ProdukInService', () => {
     expect(tx.produkIn.update).not.toHaveBeenCalled();
   });
 
-  it('reverses PRODUKSI stock and records a compensating mutation when cancelling', async () => {
+  it('reverses warehouse stock and records a compensating mutation when cancelling PRODUKSI', async () => {
     await service.remove(7);
 
-    expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
-      where: {
-        id_batch: 11,
-        stok: { gte: 5 },
-      },
-      data: { stok: { decrement: 5 } },
-    });
+    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
 
     expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
       where: {
@@ -769,52 +810,341 @@ describe('ProdukInService', () => {
     });
   });
 
-  it('rejects cancellation when batch stock is insufficient', async () => {
-  tx.batchProduk.updateMany.mockResolvedValue({ count: 0 });
+  it('rejects cancellation when warehouse stock is insufficient', async () => {
+    tx.stokGudang.updateMany.mockResolvedValue({ count: 0 });
 
-  await expect(service.remove(7)).rejects.toThrow(
-    'Stok batch 11 tidak mencukupi untuk pembatalan',
-  );
+    await expect(service.remove(7)).rejects.toThrow(
+      'Stok gudang untuk batch 11 tidak mencukupi',
+    );
 
-  expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
-  expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
-  expect(tx.produkIn.update).not.toHaveBeenCalled();
-});
+    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.produkIn.update).not.toHaveBeenCalled();
+  });
+
+  it('reverses warehouse stock when cancelling Produk In from TOKO', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      status: 'POSTED',
+      id_gudang: 1,
+      source_type: 'TOKO',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 10,
+          id_batch: 11,
+          qty: 5,
+          status: 'AKTIF',
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              id_detail_in: 200,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    await service.remove(7);
+
+    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
+
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 11,
+        id_gudang: 1,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_produk: 10,
+        id_gudang: 1,
+        id_batch: 11,
+        id_detail_in: 200,
+        stok_masuk: 0,
+        stok_keluar: 5,
+      }),
+    });
+  });
+
+  it('reverses warehouse and sales stock when cancelling SALES_KANVAS return', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      status: 'POSTED',
+      id_gudang: 2,
+      source_type: 'SALES_KANVAS',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 10,
+          id_batch: 11,
+          qty: 5,
+          status: 'AKTIF',
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              id_detail_in: 200,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+          mutasiStokSalesSources: [
+            {
+              id_mutasi_stok_sales: 400,
+              id_detail_in: 200,
+              id_rencana: 9,
+              id_batch: 11,
+              kondisi: "RETUR",
+              jenis: 'KELUAR',
+              qty: 5,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    await service.remove(7);
+
+    // BatchProduk tidak boleh diubah.
+    expect(tx.batchProduk.updateMany).not.toHaveBeenCalled();
+
+    // Stok Gudang Retur dikurangi.
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 11,
+        id_gudang: 2,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    // Stok Sales dikembalikan ke rencana asal.
+    expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_rencana: 9,
+        id_batch: 11,
+        kondisi: "RETUR",
+      },
+      data: {
+        stok: { increment: 5 },
+      },
+    });
+
+    // Reversal MutasiBatch.
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_detail_in: 200,
+        reversal_of_id: 300,
+        stok_masuk: 0,
+        stok_keluar: 5,
+      }),
+    });
+
+    // Reversal MutasiStokSales.
+    expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_rencana: 9,
+        id_batch: 11,
+        kondisi: "RETUR",
+        jenis: 'MASUK',
+        qty: 5,
+        id_detail_in: 200,
+        reversal_of_id: 400,
+        idempotency_key: 'produk-in-return-reversal:400',
+      }),
+    });
+
+    expect(tx.produkIn.update).toHaveBeenCalledWith({
+      where: { id_produk_in: 7 },
+      data: { status: 'BATAL' },
+    });
+  });
+
 
   it('updates header fields without touching details or stock', async () => {
-    await service.update(7, { source_type: 'TOKO' });
-
-    expect(updateProdukIn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id_produk_in: 7 },
-        data: { source_type: 'TOKO' },
-      }),
-    );
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
-  it('rejects detail updates without issuing a database update', async () => {
-    await expect(
-      service.update(7, {
-        detailProdukIn: [{ id_produk: 1, id_batch: 10, qty: 2 }],
-      }),
-    ).rejects.toThrow('rekonsiliasi stok dan mutasi belum didukung');
-
-    expect(findProdukIn).not.toHaveBeenCalled();
-    expect(updateProdukIn).not.toHaveBeenCalled();
-  });
-
-  it('rejects changing the warehouse without reconciling inventory', async () => {
-    findProdukIn.mockResolvedValue({
+    tx.produkIn.findUnique.mockResolvedValue({
       id_produk_in: 7,
       id_gudang: 1,
+      tanggal: new Date('2026-11-11'),
+      source_type: 'PRODUKSI',
+      status: 'POSTED',
       detailProdukIn: [],
     });
 
-    await expect(service.update(7, { id_gudang: 2 })).rejects.toThrow(
-      'Gudang transaksi tidak dapat diubah',
+    await service.update(7, {
+      keterangan: 'Keterangan diperbarui',
+    });
+
+    expect(tx.produkIn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id_produk_in: 7 },
+        data: { keterangan: 'Keterangan diperbarui' },
+      }),
     );
 
-    expect(updateProdukIn).not.toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(tx.detailProdukIn.create).not.toHaveBeenCalled();
+  });
+
+  it('reconciles stock and preserves old details when updating details', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      tanggal: new Date('2026-11-11'),
+      source_type: 'PRODUKSI',
+      status: 'POSTED',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 1,
+          id_batch: 10,
+          qty: 5,
+          status: 'AKTIF',
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              id_detail_in: 200,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+          mutasiStokSalesSources: [],
+        },
+      ],
+    });
+
+    await service.update(7, {
+      detailProdukIn: [
+        { id_produk: 1, id_batch: 11, qty: 3 },
+      ],
+    });
+
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 10,
+        id_gudang: 1,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    expect(tx.mutasiBatch.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        id_detail_in: 200,
+        reversal_of_id: 300,
+        stok_masuk: 0,
+        stok_keluar: 5,
+      }),
+    });
+
+    expect(tx.detailProdukIn.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_produk_in: 7,
+        status: 'AKTIF',
+      },
+      data: { status: 'DIBATALKAN' },
+    });
+
+    expect(tx.detailProdukIn.create).toHaveBeenCalledWith({
+      data: {
+        id_produk_in: 7,
+        id_produk: 1,
+        id_batch: 11,
+        id_detail_out: null,
+        qty: 3,
+        status: 'AKTIF',
+      },
+    });
+
+    expect(tx.batchProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_batch: 11 },
+      data: { stok: { increment: 3 } },
+    });
+
+    expect(tx.stokGudang.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id_batch_id_gudang: {
+            id_batch: 11,
+            id_gudang: 1,
+          },
+        },
+        update: { stok: { increment: 3 } },
+      }),
+    );
+  });
+
+  it('reconciles stock when changing warehouse', async () => {
+    tx.produkIn.findUnique.mockResolvedValue({
+      id_produk_in: 7,
+      id_gudang: 1,
+      tanggal: new Date('2026-11-11'),
+      source_type: 'PRODUKSI',
+      status: 'POSTED',
+      detailProdukIn: [
+        {
+          id_detail_in: 200,
+          id_produk: 1,
+          id_batch: 10,
+          qty: 5,
+          status: 'AKTIF',
+          mutasiBatchSources: [
+            {
+              id_mutasi: 300,
+              id_detail_in: 200,
+              stok_masuk: 5,
+              stok_keluar: 0,
+              reversal_of_id: null,
+              reversals: [],
+            },
+          ],
+          mutasiStokSalesSources: [],
+        },
+      ],
+    });
+
+    await service.update(7, { id_gudang: 2 });
+
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith({
+      where: {
+        id_batch: 10,
+        id_gudang: 1,
+        stok: { gte: 5 },
+      },
+      data: { stok: { decrement: 5 } },
+    });
+
+    expect(tx.stokGudang.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id_batch_id_gudang: {
+            id_batch: 10,
+            id_gudang: 2,
+          },
+        },
+        update: { stok: { increment: 5 } },
+      }),
+    );
+
+    expect(tx.produkIn.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id_produk_in: 7 },
+        data: expect.objectContaining({ id_gudang: 2 }),
+      }),
+    );
   });
 });

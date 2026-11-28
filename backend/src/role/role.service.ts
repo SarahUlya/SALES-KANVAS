@@ -41,7 +41,7 @@ function isSuperAdminRoleName(name: string) {
 
 @Injectable()
 export class RoleService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async findAll() {
     const roles = await this.prisma.role.findMany({
@@ -160,11 +160,17 @@ export class RoleService {
     return this.prisma.$transaction(async (transaction) => {
       const role = await transaction.role.findUnique({
         where: { id },
-        select: { id: true },
+        select: { id: true, name: true },
       });
 
       if (!role) {
         throw new NotFoundException(`Role dengan ID ${id} tidak ditemukan`);
+      }
+
+      if (isSuperAdminRoleName(role.name)) {
+        throw new ConflictException(
+          'Permission role Super Admin tidak dapat diubah',
+        );
       }
 
       const permissions = await transaction.permission.findMany({

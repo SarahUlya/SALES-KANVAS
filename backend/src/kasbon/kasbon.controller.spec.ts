@@ -35,6 +35,15 @@ describe('KasbonController', () => {
     ).toEqual(['kasbon:terpadu:create']);
   });
 
+  it('requires the operational Kasbon write permission for standalone creation', () => {
+    expect(
+      Reflect.getMetadata(
+        PERMISSIONS_KEY,
+        KasbonController.prototype.createOperasional,
+      ),
+    ).toEqual(['kasbon-operasional:write']);
+  });
+
   it('requires the configured operational Kasbon write permission for updates', () => {
     expect(
       Reflect.getMetadata(PERMISSIONS_KEY, KasbonController.prototype.update),

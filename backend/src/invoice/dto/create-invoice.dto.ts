@@ -14,6 +14,7 @@ const createInvoiceSchema = z.object({
   id_rencana: z.number().int().positive(),
   tanggal: z.string().min(1),
   status: z.string().min(1),
+  jenis_transaksi: z.enum(['TUNAI', 'KREDIT', 'SAMPLE']),
   detailInvoice: z.array(detailInvoiceSchema).min(1),
 }).strict();
 

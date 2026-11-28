@@ -34,7 +34,7 @@ const userSelect = {
 
 @Injectable()
 export class UserService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   findAll() {
     return this.prisma.user.findMany({
@@ -188,9 +188,9 @@ export class UserService {
   }
 
   private ensureRoleNameFitsUserColumn(roleName: string) {
-    if (roleName.length > 20) {
+    if (roleName.length > 50) {
       throw new BadRequestException(
-        'Nama role melebihi kapasitas kolom User.role (20 karakter)',
+        'Nama role melebihi kapasitas kolom User.role (50 karakter)',
       );
     }
   }

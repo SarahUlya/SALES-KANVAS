@@ -14,7 +14,7 @@ const createProdukInSchema = z.object({
   id_gudang: z.number().int().positive(),
   tanggal: z.string().min(1),
   jenis_transaksi: z.string().min(1),
-  source_type: z.enum(SourceTypeProdukIn).optional(),
+  source_type: z.enum(SourceTypeProdukIn),
   keterangan: z.string().max(255).nullable().optional(),
   detailProdukIn: z.array(detailProdukInSchema).min(1),
 }).strict();

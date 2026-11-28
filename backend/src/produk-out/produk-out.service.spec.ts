@@ -303,15 +303,27 @@ describe('ProdukOutService', () => {
 
     expect(tx.stokSales.upsert).toHaveBeenCalledWith({
       where: {
-        id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+        id_rencana_id_batch_kondisi: {
+          id_rencana: 3,
+          id_batch: 10,
+          kondisi: 'NORMAL',
+        },
       },
-      create: { id_rencana: 3, id_batch: 10, stok: 2 },
-      update: { stok: { increment: 2 } },
+      create: {
+        id_rencana: 3,
+        id_batch: 10,
+        kondisi: 'NORMAL',
+        stok: 2,
+      },
+      update: {
+        stok: { increment: 2 },
+      },
     });
     expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
       data: {
         id_rencana: 3,
         id_batch: 10,
+        kondisi: 'NORMAL',
         jenis: 'MASUK',
         qty: 2,
         id_detail_out: 501,
@@ -421,7 +433,7 @@ describe('ProdukOutService', () => {
       1,
       expect.objectContaining({
         where: {
-          id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+          id_rencana_id_batch_kondisi: { id_rencana: 3, id_batch: 10, kondisi: 'NORMAL' },
         },
         update: { stok: { increment: 2 } },
       }),
@@ -430,7 +442,7 @@ describe('ProdukOutService', () => {
       2,
       expect.objectContaining({
         where: {
-          id_rencana_id_batch: { id_rencana: 3, id_batch: 10 },
+          id_rencana_id_batch_kondisi: { id_rencana: 3, id_batch: 10, kondisi: 'NORMAL' },
         },
         update: { stok: { increment: 3 } },
       }),

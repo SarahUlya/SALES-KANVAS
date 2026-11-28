@@ -41,16 +41,19 @@ export class ProdukOutService {
     }
 
     for (const detail of produkOut.detailProdukOut) {
+
       await tx.stokSales.upsert({
         where: {
-          id_rencana_id_batch: {
+          id_rencana_id_batch_kondisi: {
             id_rencana: produkOut.id_rencana,
             id_batch: detail.id_batch,
+            kondisi: 'NORMAL',
           },
         },
         create: {
           id_rencana: produkOut.id_rencana,
           id_batch: detail.id_batch,
+          kondisi: 'NORMAL',
           stok: detail.qty,
         },
         update: {
@@ -62,6 +65,7 @@ export class ProdukOutService {
         data: {
           id_rencana: produkOut.id_rencana,
           id_batch: detail.id_batch,
+          kondisi: 'NORMAL',
           jenis: 'MASUK',
           qty: detail.qty,
           id_detail_out: detail.id_detail_out,
@@ -69,6 +73,7 @@ export class ProdukOutService {
           keterangan: `Produk Out #${produkOut.id_produk_out}`,
         },
       });
+
     }
   }
 
@@ -171,7 +176,7 @@ export class ProdukOutService {
           ...(dto.source_type !== undefined && {
             source_type: dto.source_type,
           }),
-          status:'DRAFT',
+          status: 'DRAFT',
           detailProdukOut: {
             create: allocatedDetails,
           },
@@ -487,6 +492,7 @@ export class ProdukOutService {
         const incomingMutations = await tx.mutasiStokSales.findMany({
           where: {
             id_detail_out: { in: detailIds },
+            kondisi: 'NORMAL',
             jenis: 'MASUK',
             reversal_of_id: null,
           },
@@ -495,6 +501,7 @@ export class ProdukOutService {
             id_detail_out: true,
             id_rencana: true,
             id_batch: true,
+            kondisi: true,
             qty: true,
           },
         });
@@ -527,6 +534,7 @@ export class ProdukOutService {
             !detail ||
             mutation.id_rencana !== produkOut.id_rencana ||
             mutation.id_batch !== detail.id_batch ||
+            mutation.kondisi !== 'NORMAL' ||
             mutation.qty !== detail.qty
           ) {
             throw new BadRequestException(
@@ -566,6 +574,7 @@ export class ProdukOutService {
             where: {
               id_rencana: mutation.id_rencana,
               id_batch: mutation.id_batch,
+              kondisi: 'NORMAL',
               stok: { gte: mutation.qty },
             },
             data: {
@@ -583,6 +592,7 @@ export class ProdukOutService {
             data: {
               id_rencana: mutation.id_rencana,
               id_batch: mutation.id_batch,
+              kondisi: 'NORMAL',
               jenis: 'KELUAR',
               qty: mutation.qty,
               reversal_of_id: mutation.id_mutasi_stok_sales,

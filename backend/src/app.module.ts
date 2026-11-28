@@ -27,6 +27,9 @@ import { KasbonProdukModule } from './kasbon_produk/kasbon_produk.module';
 import { RoleModule } from './role/role.module';
 import { UserModule } from './user/user.module';
 import { StokSalesModule } from './stok-sales/stok-sales.module';
+import { SettlementProdukModule } from './settlement-produk/settlement-produk.module';
+import { VisitModule } from './visit/visit.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -55,6 +58,9 @@ import { StokSalesModule } from './stok-sales/stok-sales.module';
     RoleModule,
     UserModule,
     StokSalesModule,
+    SettlementProdukModule,
+    VisitModule,
+    ReportsModule,
     // KasbonMaterialTypeModule,
   ],
   providers: [{ provide: APP_INTERCEPTOR, useClass: ResponseInterceptor }],

@@ -233,16 +233,34 @@ describe('ProdukOut cancellation', () => {
     });
     expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(1, {
       where: {
-        id_rencana_id_batch: { id_rencana: 4, id_batch: 21 },
+        id_rencana_id_batch_kondisi: {
+          id_rencana: 4,
+          id_batch: 21,
+          kondisi: 'NORMAL',
+        },
       },
-      create: { id_rencana: 4, id_batch: 21, stok: 1 },
+      create: {
+        id_rencana: 4,
+        id_batch: 21,
+        kondisi: 'NORMAL',
+        stok: 1,
+      },
       update: { stok: { increment: 1 } },
     });
     expect(tx.stokSales.upsert).toHaveBeenNthCalledWith(2, {
       where: {
-        id_rencana_id_batch: { id_rencana: 4, id_batch: 22 },
+        id_rencana_id_batch_kondisi: {
+          id_rencana: 4,
+          id_batch: 22,
+          kondisi: 'NORMAL',
+        },
       },
-      create: { id_rencana: 4, id_batch: 22, stok: 1 },
+      create: {
+        id_rencana: 4,
+        id_batch: 22,
+        kondisi: 'NORMAL',
+        stok: 1,
+      },
       update: { stok: { increment: 1 } },
     });
     expect(tx.mutasiStokSales.create).toHaveBeenNthCalledWith(1, {
@@ -366,6 +384,7 @@ describe('ProdukOut cancellation', () => {
           id_detail_out: 1,
           id_rencana: 4,
           id_batch: 21,
+          kondisi: 'NORMAL',
           qty: 2,
         },
       ])
@@ -374,13 +393,14 @@ describe('ProdukOut cancellation', () => {
     await service.cancel(7);
 
     expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
-      where: { id_rencana: 4, id_batch: 21, stok: { gte: 2 } },
+      where: { id_rencana: 4, id_batch: 21, kondisi: 'NORMAL', stok: { gte: 2 } },
       data: { stok: { decrement: 2 } },
     });
     expect(tx.mutasiStokSales.create).toHaveBeenCalledWith({
       data: {
         id_rencana: 4,
         id_batch: 21,
+        kondisi: 'NORMAL',
         jenis: 'KELUAR',
         qty: 2,
         reversal_of_id: 501,
@@ -399,6 +419,7 @@ describe('ProdukOut cancellation', () => {
           id_detail_out: 1,
           id_rencana: 4,
           id_batch: 21,
+          kondisi: 'NORMAL',
           qty: 2,
         },
       ])
@@ -424,6 +445,7 @@ describe('ProdukOut cancellation', () => {
           id_detail_out: 1,
           id_rencana: 4,
           id_batch: 21,
+          kondisi: 'NORMAL',
           qty: 2,
         },
       ])
@@ -459,6 +481,7 @@ describe('ProdukOut cancellation', () => {
           id_detail_out: 1,
           id_rencana: 4,
           id_batch: 21,
+          kondisi: 'NORMAL',
           qty: 2,
         },
       ])
@@ -481,6 +504,7 @@ describe('ProdukOut cancellation', () => {
           id_detail_out: 1,
           id_rencana: 4,
           id_batch: 21,
+          kondisi: 'NORMAL',
           qty: 2,
         },
       ])

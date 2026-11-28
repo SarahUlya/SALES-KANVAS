@@ -1,28 +1,26 @@
 
-// import { Test, TestingModule } from '@nestjs/testing';
-// import { OutletController } from './outlet.controller';
-// import { OutletService } from './outlet.service';
-// import { PrismaService } from '../../prisma/prisma.service';
+import { Test, TestingModule } from '@nestjs/testing';
+import { OutletController } from './outlet.controller';
+import { OutletService } from './outlet.service';
 
-// describe('OutletController', () => {
-//   let controller: OutletController;
+describe('OutletController', () => {
+  let controller: OutletController;
 
-//   beforeEach(async () => {
-//     const module: TestingModule = await Test.createTestingModule({
-//       controllers: [OutletController],
-//       providers: [
-//         OutletService,
-//         {
-//           provide: PrismaService,
-//           useValue: {},
-//         },
-//       ],
-//     }).compile();
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [OutletController],
+      providers: [
+        {
+          provide: OutletService,
+          useValue: {},
+        },
+      ],
+    }).compile();
 
-//     controller = module.get<OutletController>(OutletController);
-//   });
+    controller = module.get<OutletController>(OutletController);
+  });
 
-//   it('should be defined', () => {
-//     expect(controller).toBeDefined();
-//   });
-// });
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
+});

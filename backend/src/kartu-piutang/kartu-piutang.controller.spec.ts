@@ -1,20 +1,28 @@
-// import { Test, TestingModule } from '@nestjs/testing';
-// import { KartuPiutangController } from './kartu-piutang.controller';
-// import { KartuPiutangService } from './kartu-piutang.service';
 
-// describe('KartuPiutangController', () => {
-//   let controller: KartuPiutangController;
+import { Test, TestingModule } from '@nestjs/testing';
+import { KartuPiutangOutletController } from './kartu-piutang.controller';
+import { KartuPiutangOutletService } from './kartu-piutang.service';
 
-//   beforeEach(async () => {
-//     const module: TestingModule = await Test.createTestingModule({
-//       controllers: [KartuPiutangController],
-//       providers: [KartuPiutangService],
-//     }).compile();
+describe('KartuPiutangOutletController', () => {
+  let controller: KartuPiutangOutletController;
 
-//     controller = module.get<KartuPiutangController>(KartuPiutangController);
-//   });
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [KartuPiutangOutletController],
+      providers: [
+        {
+          provide: KartuPiutangOutletService,
+          useValue: {},
+        },
+      ],
+    }).compile();
 
-//   it('should be defined', () => {
-//     expect(controller).toBeDefined();
-//   });
-// });
+    controller = module.get<KartuPiutangOutletController>(
+      KartuPiutangOutletController,
+    );
+  });
+
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
+});

@@ -8,7 +8,12 @@ describe('ProdukHargaController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ProdukHargaController],
-      providers: [ProdukHargaService],
+      providers: [
+        {
+          provide: ProdukHargaService,
+          useValue: {},
+        },
+      ],
     }).compile();
 
     controller = module.get<ProdukHargaController>(ProdukHargaController);

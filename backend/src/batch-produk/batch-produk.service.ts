@@ -75,21 +75,10 @@ export class BatchProdukService {
         ...(dto.expired_date !== undefined && {
           expired_date: new Date(dto.expired_date),
         }),
-        ...(dto.stok !== undefined && {
-          stok: dto.stok,
-        }),
       },
       include: {
         produk: true,
       },
-    });
-  }
-
-  async remove(id: number) {
-    await this.findOne(id);
-
-    return this.prisma.batchProduk.delete({
-      where: { id_batch: id },
     });
   }
 }

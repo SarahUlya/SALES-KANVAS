@@ -1,36 +1,21 @@
 
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateKasbonTerpaduDto } from './dto/create-kasbon-terpadu.dto';
 import { UpdateKasbonDto } from './dto/update-kasbon.dto';
-import { AuthenticatedUser } from 'src/common/interfaces/authenticated-user.interface';
+import { SettleKasbonOperasionalDto } from './dto/settle-kasbon-operasional.dto';
+import { CreateKasbonOperasionalDto } from './dto/create-kasbon-operasional.dto';
 
 @Injectable()
 export class KasbonService {
   constructor(private readonly prisma: PrismaService) { }
 
-  async createTerpadu(
-    dto: CreateKasbonTerpaduDto,
-    user: AuthenticatedUser,
-  ) {
-    const roleName = user.role?.name.trim().toLowerCase();
-    const isSupervisor = roleName === 'supervisor';
-    const canCreateIntegratedKasbon = user.permissions.includes(
-      'kasbon:terpadu:create',
-    );
-
-    if (!isSupervisor || !canCreateIntegratedKasbon) {
-      throw new ForbiddenException(
-        'Hanya Supervisor dengan permission kasbon:terpadu:create yang dapat membuat Kasbon terpadu',
-      );
-    }
-
-    return this.prisma.$transaction(async (tx) => {
+  async createTerpadu(dto: CreateKasbonTerpaduDto) {
+  return this.prisma.$transaction(async (tx) => {
       const plan = await tx.rencanaKanvas.findUnique({
         where: { id_rencana: dto.id_rencana },
         select: { id_rencana: true, status: true },
@@ -120,6 +105,31 @@ export class KasbonService {
     });
   }
 
+  async createOperasional(dto: CreateKasbonOperasionalDto) {
+    const karyawan = await this.prisma.karyawan.findUnique({
+      where: { id_karyawan: dto.id_karyawan },
+      select: { id_karyawan: true },
+    });
+
+    if (!karyawan) {
+      throw new BadRequestException('Karyawan tidak ditemukan');
+    }
+
+    return this.prisma.kasbonOperasional.create({
+      data: {
+        id_karyawan: dto.id_karyawan,
+        tanggal: new Date(`${dto.tanggal}T00:00:00.000Z`),
+        jumlah: dto.jumlah,
+        keterangan: dto.keterangan,
+        status: 'DRAFT',
+      },
+      include: {
+        karyawan: true,
+        rencanaKanvas: true,
+      },
+    });
+  }
+
   findAll() {
     return this.prisma.kasbonOperasional.findMany({
       include: {
@@ -174,4 +184,57 @@ export class KasbonService {
     });
   }
 
+
+  async settle(id: number, dto: SettleKasbonOperasionalDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const kasbon = await tx.kasbonOperasional.findUnique({
+        where: { id_kasbon_operasional: id },
+      });
+
+      if (!kasbon) {
+        throw new NotFoundException('Kasbon tidak ditemukan');
+      }
+
+      if (kasbon.status !== 'DRAFT' && kasbon.status !== 'REVISI') {
+        throw new BadRequestException(
+          'Kasbon hanya dapat diselesaikan saat berstatus DRAFT atau REVISI',
+        );
+      }
+
+      if (kasbon.jumlah.lessThan(dto.total_pengeluaran)) {
+        throw new BadRequestException(
+          'Total pengeluaran tidak boleh melebihi jumlah kasbon',
+        );
+      }
+
+      const sisaUang = kasbon.jumlah.minus(dto.total_pengeluaran);
+
+      const result = await tx.kasbonOperasional.updateMany({
+        where: {
+          id_kasbon_operasional: id,
+          status: { in: ['DRAFT', 'REVISI'] },
+        },
+        data: {
+          total_pengeluaran: dto.total_pengeluaran,
+          sisa_uang: sisaUang,
+          tanggal_settlement: new Date(),
+          status: 'SELESAI',
+        },
+      });
+
+      if (result.count === 0) {
+        throw new BadRequestException(
+          'Status kasbon berubah. Silakan muat ulang data.',
+        );
+      }
+
+      return tx.kasbonOperasional.findUnique({
+        where: { id_kasbon_operasional: id },
+        include: {
+          karyawan: true,
+          rencanaKanvas: true,
+        },
+      });
+    });
+  }
 }

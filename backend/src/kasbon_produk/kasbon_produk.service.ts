@@ -1,14 +1,12 @@
 
 import {
   BadRequestException,
-  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateKasbonProdukDto } from './dto/update-kasbon_produk.dto';
 import { ProdukOutService } from '../produk-out/produk-out.service';
-import { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 
 @Injectable()
 export class KasbonProdukService {
@@ -51,19 +49,7 @@ export class KasbonProdukService {
   async update(
     id: number,
     dto: UpdateKasbonProdukDto,
-    user: AuthenticatedUser,
   ) {
-    const roleName = user.role?.name.trim().toLowerCase();
-    const isGudang = roleName === 'gudang';
-    const isSuperAdmin =
-      roleName === 'superadmin' || roleName === 'super admin';
-
-    if (!isGudang && !isSuperAdmin) {
-      throw new ForbiddenException(
-        'Hanya user Gudang yang dapat memperbarui Kasbon Produk',
-      );
-    }
-
     const bon = await this.findOne(id);
 
     if (bon.status === 'DISETUJUI') {

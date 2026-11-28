@@ -1,7 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
-  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { StatusKasbon } from '@prisma/client';
@@ -9,20 +8,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateKasbonSchema } from './dto/create-kasbon.dto';
 import { UpdateKasbonSchema } from './dto/update-kasbon.dto';
 import { KasbonService } from './kasbon.service';
-
-const testUser = {
-  id_user: 1,
-  username: 'test-user',
-  role: { id: 4, name: 'Keuangan' },
-  permissions: [],
-};
-
-const supervisorUser = {
-  id_user: 2,
-  username: 'supervisor',
-  role: { id: 5, name: 'Supervisor' },
-  permissions: ['kasbon:terpadu:create'],
-};
+import { SettleKasbonOperasionalSchema } from './dto/settle-kasbon-operasional.dto';
+import { Prisma } from '@prisma/client';
 
 describe('KasbonService', () => {
   let service: KasbonService;
@@ -45,7 +32,7 @@ describe('KasbonService', () => {
     rencanaKanvas: { findUnique: jest.Mock };
     karyawan: { findUnique: jest.Mock };
     kasbonProduk: { findFirst: jest.Mock; create: jest.Mock };
-    kasbonOperasional: { findFirst: jest.Mock; create: jest.Mock };
+    kasbonOperasional: { findFirst: jest.Mock; create: jest.Mock; findUnique: jest.Mock; update: jest.Mock; updateMany: jest.Mock; };
   };
   let transaction: jest.Mock;
 
@@ -54,7 +41,7 @@ describe('KasbonService', () => {
       rencanaKanvas: { findUnique: jest.fn() },
       karyawan: { findUnique: jest.fn() },
       kasbonProduk: { findFirst: jest.fn(), create: jest.fn() },
-      kasbonOperasional: { findFirst: jest.fn(), create: jest.fn() },
+      kasbonOperasional: { findFirst: jest.fn(), create: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     };
     transaction = jest.fn(
       (callback: (client: typeof tx) => Promise<unknown>) => callback(tx),
@@ -146,7 +133,6 @@ describe('KasbonService', () => {
           jumlah: 125000,
         },
       },
-      supervisorUser,
     );
 
     expect(transaction).toHaveBeenCalledTimes(1);
@@ -178,82 +164,6 @@ describe('KasbonService', () => {
     });
   });
 
-  it('rejects integrated Kasbon creation for roles other than Supervisor', async () => {
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-        testUser,
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
-  it('rejects Supervisor without kasbon:terpadu:create permission', async () => {
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-        {
-          ...supervisorUser,
-          permissions: [],
-        },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
-  it('does not allow a non-Supervisor role to create integrated Kasbons', async () => {
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-        {
-          ...supervisorUser,
-          role: { id: 1, name: 'Super Admin' },
-          permissions: ['kasbon:terpadu:create'],
-        },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
   it('rejects creating Kasbons when one already exists for the Plan', async () => {
     tx.rencanaKanvas.findUnique.mockResolvedValue({
       id_rencana: 2,
@@ -279,7 +189,6 @@ describe('KasbonService', () => {
             jumlah: 125000,
           },
         },
-        supervisorUser,
       ),
     ).rejects.toThrow('Kasbon untuk Plan ini sudah pernah dibuat');
 
@@ -308,7 +217,6 @@ describe('KasbonService', () => {
             jumlah: 125000,
           },
         },
-        supervisorUser,
       ),
     ).rejects.toThrow(BadRequestException);
 
@@ -342,7 +250,6 @@ describe('KasbonService', () => {
             jumlah: 125000,
           },
         },
-        supervisorUser,
       ),
     ).rejects.toBe(failure);
 
@@ -377,7 +284,6 @@ describe('KasbonService', () => {
             jumlah: 125000,
           },
         },
-        supervisorUser,
       ),
     ).rejects.toBe(failure);
 
@@ -410,12 +316,56 @@ describe('KasbonService', () => {
             jumlah: 125000,
           },
         },
-        supervisorUser,
       ),
     ).rejects.toThrow(BadRequestException);
 
     expect(tx.kasbonProduk.create).not.toHaveBeenCalled();
     expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
+  });
+
+
+  it('creates standalone Kasbon Operasional without a Plan', async () => {
+    prisma.karyawan.findUnique.mockResolvedValue({ id_karyawan: 4 });
+    prisma.kasbonOperasional.create.mockResolvedValue({
+      id_kasbon_operasional: 12,
+      id_karyawan: 4,
+      id_rencana: null,
+      jumlah: 125000,
+      status: StatusKasbon.DRAFT,
+    });
+
+    const result = await service.createOperasional({
+      id_karyawan: 4,
+      tanggal: '2026-11-22',
+      jumlah: 125000,
+      keterangan: 'Kasbon operasional mandiri',
+    });
+
+    expect(prisma.kasbonOperasional.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          id_karyawan: 4,
+          jumlah: 125000,
+          status: 'DRAFT',
+        }),
+      }),
+    );
+    expect(result.status).toBe(StatusKasbon.DRAFT);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects standalone Kasbon Operasional when employee does not exist', async () => {
+    prisma.karyawan.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.createOperasional({
+        id_karyawan: 999,
+        tanggal: '2026-11-22',
+        jumlah: 125000,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(prisma.kasbonOperasional.create).not.toHaveBeenCalled();
   });
 
   it.each([StatusKasbon.DRAFT, StatusKasbon.REVISI])(
@@ -467,6 +417,104 @@ describe('KasbonService', () => {
     );
 
     expect(prisma.kasbonOperasional.update).not.toHaveBeenCalled();
+  });
+
+  it('settles Kasbon Operasional and calculates remaining money', async () => {
+    const kasbon = {
+      id_kasbon_operasional: 3,
+      jumlah: new Prisma.Decimal(500000),
+      status: StatusKasbon.DRAFT,
+    };
+
+    tx.kasbonOperasional.findUnique.mockResolvedValue(kasbon);
+    tx.kasbonOperasional.updateMany.mockResolvedValue({ count: 1 });
+    tx.kasbonOperasional.findUnique
+      .mockResolvedValueOnce(kasbon)
+      .mockResolvedValueOnce({
+        ...kasbon,
+        total_pengeluaran: new Prisma.Decimal(350000),
+        sisa_uang: new Prisma.Decimal(150000),
+        status: StatusKasbon.SELESAI,
+      });
+
+    const result = await service.settle(3, {
+      total_pengeluaran: 350000,
+    });
+
+    expect(tx.kasbonOperasional.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          id_kasbon_operasional: 3,
+          status: { in: ['DRAFT', 'REVISI'] },
+        },
+        data: expect.objectContaining({
+          total_pengeluaran: 350000,
+          sisa_uang: new Prisma.Decimal(150000),
+          status: 'SELESAI',
+        }),
+      }),
+    );
+
+    expect(result?.status).toBe(StatusKasbon.SELESAI);
+  });
+
+  it('rejects settlement when Kasbon Operasional is not found', async () => {
+    tx.kasbonOperasional.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.settle(999, { total_pengeluaran: 100000 }),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects settlement when total expenses exceed Kasbon amount', async () => {
+    tx.kasbonOperasional.findUnique.mockResolvedValue({
+      id_kasbon_operasional: 3,
+      jumlah: new Prisma.Decimal(500000),
+      status: StatusKasbon.DRAFT,
+    });
+
+    await expect(
+      service.settle(3, { total_pengeluaran: 600000 }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects settlement when Kasbon status does not allow settlement', async () => {
+    tx.kasbonOperasional.findUnique.mockResolvedValue({
+      id_kasbon_operasional: 3,
+      jumlah: new Prisma.Decimal(500000),
+      status: StatusKasbon.DISETUJUI,
+    });
+
+    await expect(
+      service.settle(3, { total_pengeluaran: 300000 }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('accepts a non-negative total expense for settlement', () => {
+    expect(
+      SettleKasbonOperasionalSchema.safeParse({
+        total_pengeluaran: 100000,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      SettleKasbonOperasionalSchema.safeParse({
+        total_pengeluaran: -100,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      SettleKasbonOperasionalSchema.safeParse({
+        total_pengeluaran: 100000,
+        status: 'SELESAI',
+      }).success,
+    ).toBe(false);
   });
 
 });

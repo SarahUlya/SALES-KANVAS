@@ -1,20 +1,26 @@
-// import { Test, TestingModule } from '@nestjs/testing';
-// import { GudangController } from './gudang.controller';
-// import { GudangService } from './gudang.service';
 
-// describe('GudangController', () => {
-//   let controller: GudangController;
+import { Test, TestingModule } from '@nestjs/testing';
+import { GudangController } from './gudang.controller';
+import { GudangService } from './gudang.service';
 
-//   beforeEach(async () => {
-//     const module: TestingModule = await Test.createTestingModule({
-//       controllers: [GudangController],
-//       providers: [GudangService],
-//     }).compile();
+describe('GudangController', () => {
+  let controller: GudangController;
 
-//     controller = module.get<GudangController>(GudangController);
-//   });
+  beforeEach(async () => {
+    const module: TestingModule = await Test.createTestingModule({
+      controllers: [GudangController],
+      providers: [
+        {
+          provide: GudangService,
+          useValue: {},
+        },
+      ],
+    }).compile();
 
-//   it('should be defined', () => {
-//     expect(controller).toBeDefined();
-//   });
-// });
+    controller = module.get<GudangController>(GudangController);
+  });
+
+  it('should be defined', () => {
+    expect(controller).toBeDefined();
+  });
+});

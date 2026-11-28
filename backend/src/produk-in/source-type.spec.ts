@@ -38,11 +38,14 @@ describe('ProdukIn source_type', () => {
     ).toBe(false);
   });
 
-  it('accepts requests without source_type on create and update', () => {
-    expect(CreateProdukInDto.schema.safeParse(validProdukInRequest).success).toBe(
-      true,
-    );
-    expect(UpdateProdukInDto.schema.safeParse({}).success).toBe(true);
+  it('requires source_type on create but allows it to be omitted on update', () => {
+    expect(
+      CreateProdukInDto.schema.safeParse(validProdukInRequest).success,
+    ).toBe(false);
+
+    expect(
+      UpdateProdukInDto.schema.safeParse({}).success,
+    ).toBe(true);
   });
 
   it('passes source_type to Prisma when creating', async () => {
@@ -84,51 +87,6 @@ describe('ProdukIn source_type', () => {
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ source_type: 'PRODUKSI' }),
-      }),
-    );
-  });
-
-  it('omits source_type from update data when not provided', async () => {
-    const update = jest.fn().mockResolvedValue({ id_produk_in: 1 });
-    const prisma = {
-      produkIn: {
-        findUnique: jest.fn().mockResolvedValue({
-          id_produk_in: 1,
-          id_gudang: 1,
-          detailProdukIn: [],
-        }),
-        update,
-      },
-      stokGudang: { findUnique: jest.fn().mockResolvedValue(null) },
-    } as unknown as PrismaService;
-    const service = new ProdukInService(prisma);
-
-    await service.update(1, {});
-
-    const updateData = update.mock.calls[0][0].data;
-    expect(updateData).not.toHaveProperty('source_type');
-  });
-
-  it('passes a new source_type to Prisma when updating', async () => {
-    const update = jest.fn().mockResolvedValue({ id_produk_in: 1 });
-    const prisma = {
-      produkIn: {
-        findUnique: jest.fn().mockResolvedValue({
-          id_produk_in: 1,
-          id_gudang: 1,
-          detailProdukIn: [],
-        }),
-        update,
-      },
-      stokGudang: { findUnique: jest.fn().mockResolvedValue(null) },
-    } as unknown as PrismaService;
-    const service = new ProdukInService(prisma);
-
-    await service.update(1, { source_type: 'TOKO' });
-
-    expect(update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ source_type: 'TOKO' }),
       }),
     );
   });

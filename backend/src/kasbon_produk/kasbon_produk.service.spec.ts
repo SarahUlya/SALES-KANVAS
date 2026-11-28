@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProdukOutService } from '../produk-out/produk-out.service';
 import { UpdateKasbonProdukSchema } from './dto/update-kasbon_produk.dto';
@@ -7,13 +7,6 @@ import { KasbonProdukService } from './kasbon_produk.service';
 
 describe('KasbonProdukService', () => {
   let service: KasbonProdukService;
-  const gudangUser = {
-    id_user: 1,
-    username: 'warehouse',
-    role: { id: 2, name: 'Gudang' },
-    permissions: ['kasbon-produk:write'],
-  };
-
   const mockPrismaService = {
     kasbonProduk: {
       findUnique: jest.fn(),
@@ -59,20 +52,17 @@ describe('KasbonProdukService', () => {
     expect(result.success).toBe(false);
   });
 
-  it('allows Gudang to update Kasbon Produk', async () => {
+  it('updates Kasbon Produk successfully', async () => {
     jest.spyOn(service, 'findOne').mockResolvedValue({
       id_kasbon_produk: 1,
       status: 'DRAFT',
     } as never);
+
     mockPrismaService.kasbonProduk.update.mockResolvedValue({
       id_kasbon_produk: 1,
     });
 
-    await service.update(
-      1,
-      { keterangan: 'Updated' },
-      gudangUser,
-    );
+    await service.update(1, { keterangan: 'Updated' });
 
     expect(mockPrismaService.kasbonProduk.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -80,43 +70,6 @@ describe('KasbonProdukService', () => {
         data: { keterangan: 'Updated' },
       }),
     );
-  });
-
-  it('rejects Keuangan from updating Kasbon Produk', async () => {
-    await expect(
-      service.update(
-        1,
-        { keterangan: 'Updated' },
-        {
-          ...gudangUser,
-          role: { id: 3, name: 'Keuangan' },
-        },
-      ),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-
-    expect(mockPrismaService.kasbonProduk.findUnique).not.toHaveBeenCalled();
-    expect(mockPrismaService.kasbonProduk.update).not.toHaveBeenCalled();
-  });
-
-  it('allows Super Admin to update Kasbon Produk through the bypass', async () => {
-    jest.spyOn(service, 'findOne').mockResolvedValue({
-      id_kasbon_produk: 1,
-      status: 'DRAFT',
-    } as never);
-    mockPrismaService.kasbonProduk.update.mockResolvedValue({
-      id_kasbon_produk: 1,
-    });
-
-    await service.update(
-      1,
-      { keterangan: 'Updated' },
-      {
-        ...gudangUser,
-        role: { id: 1, name: 'Super Admin' },
-      },
-    );
-
-    expect(mockPrismaService.kasbonProduk.update).toHaveBeenCalled();
   });
 
   it('delegates onloading to Produk Out service', async () => {
@@ -138,7 +91,7 @@ describe('KasbonProdukService', () => {
     } as never);
 
     await expect(
-      service.update(1, { keterangan: 'Updated' }, gudangUser),
+      service.update(1, { keterangan: 'Updated' }),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(mockPrismaService.kasbonProduk.update).not.toHaveBeenCalled();

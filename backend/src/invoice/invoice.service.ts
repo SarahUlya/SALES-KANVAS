@@ -9,7 +9,7 @@ import { CreateInvoiceDto } from './dto/create-invoice.dto';
 
 @Injectable()
 export class InvoiceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService) { }
 
   async create(dto: CreateInvoiceDto) {
     return this.prisma.$transaction(async (tx) => {
@@ -68,6 +68,7 @@ export class InvoiceService {
           tanggal: new Date(dto.tanggal),
           status: dto.status,
           total,
+          jenis_transaksi: dto.jenis_transaksi,
           detailInvoice: {
             create: dto.detailInvoice.map((detail) => ({
               id_produk: detail.id_produk,
@@ -95,6 +96,7 @@ export class InvoiceService {
           where: {
             id_rencana: invoice.id_rencana,
             id_batch: detail.id_batch,
+            kondisi: 'NORMAL',
             stok: { gte: detail.qty },
           },
           data: {
@@ -112,11 +114,25 @@ export class InvoiceService {
           data: {
             id_rencana: invoice.id_rencana,
             id_batch: detail.id_batch,
+            kondisi: 'NORMAL',
             jenis: 'KELUAR',
             qty: detail.qty,
             id_detail_invoice: detail.id_detail_invoice,
             idempotency_key: `invoice-detail:${detail.id_detail_invoice}`,
             keterangan: `Invoice Outlet #${invoice.id_invoice}`,
+          },
+        });
+      }
+
+      if (invoice.jenis_transaksi === 'KREDIT') {
+        await tx.kartuPiutangOutlet.create({
+          data: {
+            id_outlet: invoice.id_outlet,
+            id_invoice: invoice.id_invoice,
+            tanggal: invoice.tanggal,
+            debit: invoice.total,
+            kredit: 0,
+            keterangan: `Piutang dari Invoice Outlet #${invoice.id_invoice}`,
           },
         });
       }
