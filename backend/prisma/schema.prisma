@@ -400,6 +400,7 @@ model InvoiceOutlet {
   total           Decimal  @db.Decimal(14, 2)
   status          String   @db.VarChar(20)
   jenis_transaksi String?  @db.VarChar(20)
+  idempotency_key String?  @unique @db.VarChar(128)
 
   outlet            Outlet                @relation(fields: [id_outlet], references: [id_outlet])
   rencanaKanvas     RencanaKanvas         @relation(fields: [id_rencana], references: [id_rencana])
@@ -503,6 +504,16 @@ model PembayaranInvoice {
   kartuPiutang KartuPiutangOutlet?
 
   @@map("pembayaran_invoice")
+}
+
+model PembayaranInvoiceIdempotencyReceipt {
+  id_receipt       Int      @id @default(autoincrement())
+  idempotency_key  String   @unique @db.VarChar(128)
+  fingerprint      String   @db.VarChar(64)
+  response_snapshot Json
+  created_at       DateTime @default(now()) @db.Timestamp(3)
+
+  @@map("pembayaran_invoice_idempotency_receipt")
 }
 
 // ===== BATCH PRODUK =====

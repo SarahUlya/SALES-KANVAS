@@ -9,9 +9,12 @@ import {
   ParseIntPipe,
   UseGuards,
   Delete,
+  Headers,
+  BadRequestException,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiHeader,
   ApiOperation,
   ApiParam,
   ApiResponse,
@@ -39,12 +42,25 @@ export class PembayaranInvoiceController {
 
   @Post()
   @ApiOperation({ summary: 'Membuat Pembayaran Invoice Baru' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: true,
+    description: 'Key unik untuk mencegah pembayaran invoice duplikat',
+  })
   @ApiResponse({ status: 201, description: 'Pembayaran invoice berhasil dibuat' })
   @ApiResponse({ status: 400, description: 'Bad Request' })
+  @ApiResponse({ status: 409, description: 'Idempotency-Key sudah digunakan dengan payload berbeda' })
   @RequirePermission('pembayaran-invoice:write')
   @ResponseMessage('Pembayaran invoice created successfully')
-  create(@Body() dto: CreatePembayaranInvoiceDto) {
-    return this.pembayaranInvoiceService.create(dto);
+  create(
+    @Body() dto: CreatePembayaranInvoiceDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    if (!idempotencyKey || !/^[\w-]{1,100}$/.test(idempotencyKey)) {
+      throw new BadRequestException('Invalid Idempotency-Key');
+    }
+
+    return this.pembayaranInvoiceService.create(dto, idempotencyKey);
   }
 
   @Get()

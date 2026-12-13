@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { InvoiceService } from './invoice.service';
 
@@ -14,6 +15,11 @@ describe('InvoiceService', () => {
   };
   const prisma = {
     $transaction: jest.fn(),
+    invoiceOutlet: {
+      findMany: jest.fn(),
+      count: jest.fn(),
+      findUnique: jest.fn(),
+    },
   };
 
   const createDto = (
@@ -62,6 +68,9 @@ describe('InvoiceService', () => {
     tx.stokSales.updateMany.mockResolvedValue({ count: 1 });
     tx.mutasiStokSales.create.mockResolvedValue({});
     prisma.$transaction.mockImplementation((callback) => callback(tx));
+    prisma.invoiceOutlet.findMany.mockResolvedValue([]);
+    prisma.invoiceOutlet.count.mockResolvedValue(0);
+    prisma.invoiceOutlet.findUnique.mockResolvedValue(null);
     service = new InvoiceService(prisma as unknown as PrismaService);
   });
 
@@ -72,6 +81,118 @@ describe('InvoiceService', () => {
   it('does not expose invoice edit or delete methods', () => {
     expect(Reflect.get(service, 'update')).toBeUndefined();
     expect(Reflect.get(service, 'remove')).toBeUndefined();
+  });
+
+  it('paginates invoices and searches by outlet name', async () => {
+    const invoices = [{ id_invoice: 90 }];
+    prisma.invoiceOutlet.findMany.mockResolvedValue(invoices);
+    prisma.invoiceOutlet.count.mockResolvedValue(11);
+
+    const result = await service.findAll({
+      page: 2,
+      limit: 5,
+      search: 'Outlet Utama',
+    });
+
+    const where = {
+      outlet: {
+        nama_outlet: {
+          contains: 'Outlet Utama',
+          mode: 'insensitive',
+        },
+      },
+    };
+    expect(prisma.invoiceOutlet.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where,
+        skip: 5,
+        take: 5,
+        orderBy: { id_invoice: 'desc' },
+        include: expect.objectContaining({
+          outlet: true,
+          rencanaKanvas: true,
+          detailInvoice: expect.any(Object),
+        }),
+      }),
+    );
+    expect(prisma.invoiceOutlet.count).toHaveBeenCalledWith({ where });
+    expect(result).toEqual({
+      items: invoices,
+      meta: { page: 2, limit: 5, total: 11, totalPages: 3 },
+    });
+  });
+
+  it('returns the default first-page result without a search filter', async () => {
+    await service.findAll({ page: 1, limit: 10 });
+
+    expect(prisma.invoiceOutlet.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {},
+        skip: 0,
+        take: 10,
+      }),
+    );
+    expect(prisma.invoiceOutlet.count).toHaveBeenCalledWith({ where: {} });
+  });
+
+  it('stores the idempotency key with a newly created invoice', async () => {
+    const idempotencyKey = 'invoice-request-1';
+
+    await service.create(createDto('TUNAI'), idempotencyKey);
+
+    expect(tx.invoiceOutlet.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          idempotency_key: idempotencyKey,
+        }),
+      }),
+    );
+    expect(prisma.invoiceOutlet.findUnique).toHaveBeenCalledWith({
+      where: { idempotency_key: idempotencyKey },
+      include: {
+        outlet: true,
+        rencanaKanvas: true,
+        detailInvoice: {
+          include: {
+            produk: true,
+            batch: true,
+          },
+        },
+      },
+    });
+  });
+
+  it('returns an existing invoice for a previously processed key', async () => {
+    const idempotencyKey = 'invoice-request-1';
+    const existing = { id_invoice: 91 };
+    prisma.invoiceOutlet.findUnique.mockResolvedValue(existing);
+
+    await expect(
+      service.create(createDto('TUNAI'), idempotencyKey),
+    ).resolves.toBe(existing);
+
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('returns the existing invoice when concurrent creation hits a unique conflict', async () => {
+    const idempotencyKey = 'invoice-request-1';
+    const existing = { id_invoice: 91 };
+    const uniqueConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      { code: 'P2002', clientVersion: 'test' },
+    );
+    prisma.invoiceOutlet.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(existing);
+    tx.invoiceOutlet.create.mockRejectedValueOnce(uniqueConflict);
+
+    await expect(
+      service.create(createDto('TUNAI'), idempotencyKey),
+    ).resolves.toBe(existing);
+
+    expect(prisma.invoiceOutlet.findUnique).toHaveBeenCalledTimes(2);
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
   });
 
   it.each(['TUNAI', 'KREDIT', 'SAMPLE'] as const)(

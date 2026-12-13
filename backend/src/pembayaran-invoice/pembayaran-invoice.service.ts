@@ -1,9 +1,11 @@
 
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreatePembayaranInvoiceDto,
@@ -15,72 +17,164 @@ import { Prisma } from '@prisma/client';
 export class PembayaranInvoiceService {
   constructor(private readonly prisma: PrismaService) { }
 
-  async create(dto: CreatePembayaranInvoiceDto) {
-    return this.prisma.$transaction(
-      async (tx) => {
-        const invoice = await tx.invoiceOutlet.findUnique({
-          where: { id_invoice: dto.id_invoice },
-        });
+  async create(dto: CreatePembayaranInvoiceDto, idempotencyKey: string) {
+    const fingerprint = this.createFingerprint(dto);
+    const existing = await this.findReceipt(idempotencyKey);
+    if (existing) {
+      return this.replayReceipt(existing, fingerprint);
+    }
 
-        if (!invoice) {
-          throw new NotFoundException('Invoice tidak ditemukan');
-        }
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (tx) => {
+            await tx.pembayaranInvoiceIdempotencyReceipt.create({
+              data: {
+                idempotency_key: idempotencyKey,
+                fingerprint,
+                response_snapshot: {},
+              },
+            });
 
-        if (invoice.status !== 'KREDIT') {
-          throw new BadRequestException(
-            'Pembayaran piutang hanya berlaku untuk Invoice KREDIT',
-          );
-        }
+            const invoice = await tx.invoiceOutlet.findUnique({
+              where: { id_invoice: dto.id_invoice },
+            });
 
-        const pembayaranSebelumnya =
-          await tx.pembayaranInvoice.aggregate({
-            where: { id_invoice: dto.id_invoice },
-            _sum: { jumlah: true },
-          });
+            if (!invoice) {
+              throw new NotFoundException('Invoice tidak ditemukan');
+            }
 
-        const totalDibayar = new Prisma.Decimal(
-          pembayaranSebelumnya._sum.jumlah ?? 0,
+            if (invoice.status !== 'KREDIT') {
+              throw new BadRequestException(
+                'Pembayaran piutang hanya berlaku untuk Invoice KREDIT',
+              );
+            }
+
+            const pembayaranSebelumnya =
+              await tx.pembayaranInvoice.aggregate({
+                where: { id_invoice: dto.id_invoice },
+                _sum: { jumlah: true },
+              });
+
+            const totalDibayar = new Prisma.Decimal(
+              pembayaranSebelumnya._sum.jumlah ?? 0,
+            );
+
+            const totalInvoice = new Prisma.Decimal(invoice.total);
+            const jumlahPembayaran = new Prisma.Decimal(dto.jumlah);
+            const sisaTagihan = totalInvoice.minus(totalDibayar);
+
+            if (jumlahPembayaran.greaterThan(sisaTagihan)) {
+              throw new BadRequestException(
+                `Pembayaran melebihi sisa tagihan. Sisa tagihan: ${sisaTagihan.toString()}`,
+              );
+            }
+
+            const pembayaran = await tx.pembayaranInvoice.create({
+              data: {
+                id_invoice: dto.id_invoice,
+                tanggal: new Date(dto.tanggal),
+                jumlah: jumlahPembayaran,
+                metode: dto.metode,
+              },
+              include: {
+                invoice: true,
+              },
+            });
+
+            await tx.kartuPiutangOutlet.create({
+              data: {
+                id_outlet: invoice.id_outlet,
+                id_invoice: invoice.id_invoice,
+                id_pembayaran: pembayaran.id_pembayaran,
+                tanggal: pembayaran.tanggal,
+                debit: 0,
+                kredit: pembayaran.jumlah,
+                keterangan: `Pembayaran Invoice Outlet #${invoice.id_invoice}`,
+              },
+            });
+
+            const responseSnapshot: Prisma.InputJsonValue = JSON.parse(
+              JSON.stringify(pembayaran),
+            );
+            await tx.pembayaranInvoiceIdempotencyReceipt.update({
+              where: { idempotency_key: idempotencyKey },
+              data: { response_snapshot: responseSnapshot },
+            });
+
+            return responseSnapshot;
+          },
+          {
+            isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+          },
         );
-
-        const totalInvoice = new Prisma.Decimal(invoice.total);
-        const jumlahPembayaran = new Prisma.Decimal(dto.jumlah);
-        const sisaTagihan = totalInvoice.minus(totalDibayar);
-
-        if (jumlahPembayaran.greaterThan(sisaTagihan)) {
-          throw new BadRequestException(
-            `Pembayaran melebihi sisa tagihan. Sisa tagihan: ${sisaTagihan.toString()}`,
-          );
+      } catch (error) {
+        if (this.isPrismaError(error, 'P2002')) {
+          const receipt = await this.findReceipt(idempotencyKey);
+          if (receipt) {
+            return this.replayReceipt(receipt, fingerprint);
+          }
+          throw error;
         }
 
-        const pembayaran = await tx.pembayaranInvoice.create({
-          data: {
-            id_invoice: dto.id_invoice,
-            tanggal: new Date(dto.tanggal),
-            jumlah: jumlahPembayaran,
-            metode: dto.metode,
-          },
-          include: {
-            invoice: true,
-          },
-        });
+        if (this.isPrismaError(error, 'P2034')) {
+          const receipt = await this.findReceipt(idempotencyKey);
+          if (receipt) {
+            return this.replayReceipt(receipt, fingerprint);
+          }
+          if (attempt < maxAttempts - 1) {
+            continue;
+          }
+        }
 
-        await tx.kartuPiutangOutlet.create({
-          data: {
-            id_outlet: invoice.id_outlet,
-            id_invoice: invoice.id_invoice,
-            id_pembayaran: pembayaran.id_pembayaran,
-            tanggal: pembayaran.tanggal,
-            debit: 0,
-            kredit: pembayaran.jumlah,
-            keterangan: `Pembayaran Invoice Outlet #${invoice.id_invoice}`,
-          },
-        });
+        throw error;
+      }
+    }
 
-        return pembayaran;
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      },
+    throw new Error('Pembayaran invoice transaction retry limit exceeded');
+  }
+
+  private createFingerprint(dto: CreatePembayaranInvoiceDto): string {
+    const canonicalPayload = JSON.stringify({
+      id_invoice: dto.id_invoice,
+      tanggal: dto.tanggal,
+      jumlah: dto.jumlah,
+      metode: dto.metode,
+    });
+
+    return createHash('sha256').update(canonicalPayload).digest('hex');
+  }
+
+  private findReceipt(idempotencyKey: string) {
+    return this.prisma.pembayaranInvoiceIdempotencyReceipt.findUnique({
+      where: { idempotency_key: idempotencyKey },
+    });
+  }
+
+  private replayReceipt(
+    receipt: {
+      fingerprint: string;
+      response_snapshot: Prisma.JsonValue;
+    },
+    fingerprint: string,
+  ) {
+    if (receipt.fingerprint !== fingerprint) {
+      throw new ConflictException(
+        'Idempotency-Key sudah digunakan dengan payload berbeda',
+      );
+    }
+
+    return receipt.response_snapshot;
+  }
+
+  private isPrismaError(
+    error: unknown,
+    code: string,
+  ): error is Prisma.PrismaClientKnownRequestError {
+    return (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === code
     );
   }
 

@@ -1,5 +1,9 @@
 
-import { BadRequestException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { PembayaranInvoiceService } from './pembayaran-invoice.service';
 
@@ -16,6 +20,10 @@ describe('PembayaranInvoiceService', () => {
       findUnique: jest.fn(),
       update: jest.fn(),
     },
+    pembayaranInvoiceIdempotencyReceipt: {
+      create: jest.fn(),
+      update: jest.fn(),
+    },
     kartuPiutangOutlet: {
       create: jest.fn(),
     },
@@ -29,6 +37,9 @@ describe('PembayaranInvoiceService', () => {
       findUnique: jest.fn(),
       update: jest.fn(),
     },
+    pembayaranInvoiceIdempotencyReceipt: {
+      findUnique: jest.fn(),
+    },
   };
 
   const invoice = {
@@ -40,12 +51,22 @@ describe('PembayaranInvoiceService', () => {
   };
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
 
     prisma.$transaction.mockImplementation(
       (callback: (transaction: typeof tx) => Promise<unknown>) =>
         callback(tx),
     );
+    prisma.pembayaranInvoiceIdempotencyReceipt.findUnique.mockResolvedValue(
+      null,
+    );
+    tx.pembayaranInvoiceIdempotencyReceipt.create.mockResolvedValue({});
+    tx.pembayaranInvoiceIdempotencyReceipt.update.mockImplementation(
+      ({ data }: { data: { response_snapshot: unknown } }) => ({
+        response_snapshot: data.response_snapshot,
+      }),
+    );
+    tx.kartuPiutangOutlet.create.mockResolvedValue({});
 
     service = new PembayaranInvoiceService(
       prisma as unknown as PrismaService,
@@ -57,6 +78,7 @@ describe('PembayaranInvoiceService', () => {
   });
 
   it('creates a partial payment and its receivable credit', async () => {
+    const idempotencyKey = 'payment-partial-1';
     tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
     tx.pembayaranInvoice.aggregate.mockResolvedValue({
       _sum: { jumlah: 30 },
@@ -74,9 +96,13 @@ describe('PembayaranInvoiceService', () => {
       tanggal: '2026-11-10',
       jumlah: 40,
       metode: 'CASH',
-    });
+    }, idempotencyKey);
 
     expect(tx.pembayaranInvoice.create).toHaveBeenCalled();
+    expect(tx.pembayaranInvoiceIdempotencyReceipt.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ idempotency_key: idempotencyKey }),
+    });
+    expect(tx.pembayaranInvoiceIdempotencyReceipt.update).toHaveBeenCalled();
     expect(tx.kartuPiutangOutlet.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         id_outlet: 10,
@@ -106,7 +132,7 @@ describe('PembayaranInvoiceService', () => {
         tanggal: '2026-11-10',
         jumlah: 40,
         metode: 'TRANSFER',
-      }),
+      }, 'payment-settle-1'),
     ).resolves.toBeDefined();
 
     expect(tx.kartuPiutangOutlet.create).toHaveBeenCalled();
@@ -124,7 +150,7 @@ describe('PembayaranInvoiceService', () => {
         tanggal: '2026-11-10',
         jumlah: 40,
         metode: 'CASH',
-      }),
+      }, 'payment-overpay-1'),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
@@ -145,7 +171,7 @@ describe('PembayaranInvoiceService', () => {
           tanggal: '2026-11-10',
           jumlah: 40,
           metode: 'CASH',
-        }),
+        }, `payment-status-${status}`),
       ).rejects.toBeInstanceOf(BadRequestException);
 
       expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
@@ -162,7 +188,7 @@ describe('PembayaranInvoiceService', () => {
         tanggal: '2026-11-10',
         jumlah: 40,
         metode: 'CASH',
-      }),
+      }, 'payment-missing-invoice-1'),
     ).rejects.toThrow('Invoice tidak ditemukan');
   });
 
@@ -187,8 +213,303 @@ describe('PembayaranInvoiceService', () => {
         tanggal: '2026-11-10',
         jumlah: 40,
         metode: 'CASH',
-      }),
+      }, 'payment-ledger-failure-1'),
     ).rejects.toThrow('Receivable creation failed');
+    expect(
+      tx.pembayaranInvoiceIdempotencyReceipt.update,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('returns the stored response for the same key and payload without another payment', async () => {
+    const dto = {
+      id_invoice: 5,
+      tanggal: '2026-11-10',
+      jumlah: 40,
+      metode: 'CASH',
+    };
+    const key = 'payment-replay-1';
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.pembayaranInvoice.aggregate.mockResolvedValue({
+      _sum: { jumlah: 0 },
+    });
+    const originalPayment = {
+      id_pembayaran: 110,
+      id_invoice: 5,
+      jumlah: 40,
+      tanggal: new Date('2026-11-10'),
+      invoice,
+    };
+    tx.pembayaranInvoice.create.mockResolvedValue(originalPayment);
+
+    await service.create(dto, key);
+    const savedReceipt = tx.pembayaranInvoiceIdempotencyReceipt.create.mock
+      .calls[0][0].data;
+    const snapshot =
+      tx.pembayaranInvoiceIdempotencyReceipt.update.mock.calls[0][0].data
+        .response_snapshot;
+    prisma.pembayaranInvoiceIdempotencyReceipt.findUnique.mockResolvedValue({
+      ...savedReceipt,
+      response_snapshot: snapshot,
+    });
+    tx.pembayaranInvoice.create.mockClear();
+    tx.kartuPiutangOutlet.create.mockClear();
+
+    await expect(service.create(dto, key)).resolves.toEqual(snapshot);
+
+    expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
+    expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects reusing a key with a different payload', async () => {
+    const key = 'payment-mismatch-1';
+    const dto = {
+      id_invoice: 5,
+      tanggal: '2026-11-10',
+      jumlah: 40,
+      metode: 'CASH',
+    };
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.pembayaranInvoice.aggregate.mockResolvedValue({
+      _sum: { jumlah: 0 },
+    });
+    tx.pembayaranInvoice.create.mockResolvedValue({
+      id_pembayaran: 111,
+      id_invoice: 5,
+      jumlah: 40,
+      tanggal: new Date('2026-11-10'),
+      invoice,
+    });
+    await service.create(dto, key);
+    const savedReceipt = tx.pembayaranInvoiceIdempotencyReceipt.create.mock
+      .calls[0][0].data;
+    prisma.pembayaranInvoiceIdempotencyReceipt.findUnique.mockResolvedValue({
+      ...savedReceipt,
+      response_snapshot: {},
+    });
+    const transactionCount = prisma.$transaction.mock.calls.length;
+
+    await expect(
+      service.create({ ...dto, jumlah: 41 }, key),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(transactionCount);
+  });
+
+  it('does not create a second payment when concurrent requests race on one key', async () => {
+    const key = 'payment-concurrent-1';
+    const dto = {
+      id_invoice: 5,
+      tanggal: '2026-11-10',
+      jumlah: 40,
+      metode: 'CASH',
+    };
+    const uniqueConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      { code: 'P2002', clientVersion: 'test' },
+    );
+    let receiptCreateCalls = 0;
+    let lookupCalls = 0;
+    let committedReceipt: {
+      fingerprint: string;
+      response_snapshot: unknown;
+    } | null = null;
+    let resolveSecondReceiptCreate!: () => void;
+    const secondReceiptCreate = new Promise<void>((resolve) => {
+      resolveSecondReceiptCreate = resolve;
+    });
+    let resolveFirstTransaction!: () => void;
+    const firstTransactionCommitted = new Promise<void>((resolve) => {
+      resolveFirstTransaction = resolve;
+    });
+
+    prisma.pembayaranInvoiceIdempotencyReceipt.findUnique.mockImplementation(
+      async () => {
+        lookupCalls += 1;
+        if (lookupCalls <= 2) return null;
+        await firstTransactionCommitted;
+        return committedReceipt;
+      },
+    );
+    tx.pembayaranInvoiceIdempotencyReceipt.create.mockImplementation(
+      async ({ data }: { data: { fingerprint: string } }) => {
+        receiptCreateCalls += 1;
+        if (receiptCreateCalls === 2) {
+          resolveSecondReceiptCreate();
+          throw uniqueConflict;
+        }
+        return data;
+      },
+    );
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.pembayaranInvoice.aggregate.mockResolvedValue({
+      _sum: { jumlah: 0 },
+    });
+    tx.pembayaranInvoice.create.mockImplementation(async () => {
+      await secondReceiptCreate;
+      return {
+        id_pembayaran: 112,
+        id_invoice: 5,
+        jumlah: 40,
+        tanggal: new Date('2026-11-10'),
+        invoice,
+      };
+    });
+    tx.kartuPiutangOutlet.create.mockResolvedValue({});
+    tx.pembayaranInvoiceIdempotencyReceipt.update.mockImplementation(
+      async ({
+        where,
+        data,
+      }: {
+        where: { idempotency_key: string };
+        data: { response_snapshot: unknown };
+      }) => {
+        const receiptData =
+          tx.pembayaranInvoiceIdempotencyReceipt.create.mock.calls[0][0].data;
+        committedReceipt = {
+          fingerprint: receiptData.fingerprint,
+          response_snapshot: data.response_snapshot,
+        };
+        expect(where.idempotency_key).toBe(key);
+        return committedReceipt;
+      },
+    );
+    prisma.$transaction.mockImplementation(
+      async (callback: (transaction: typeof tx) => Promise<unknown>) => {
+        const result = await callback(tx);
+        resolveFirstTransaction();
+        return result;
+      },
+    );
+
+    const [first, second] = await Promise.all([
+      service.create(dto, key),
+      service.create(dto, key),
+    ]);
+
+    expect(first).toEqual(second);
+    expect(tx.pembayaranInvoice.create).toHaveBeenCalledTimes(1);
+    expect(tx.kartuPiutangOutlet.create).toHaveBeenCalledTimes(1);
+    expect(tx.pembayaranInvoiceIdempotencyReceipt.create).toHaveBeenCalledTimes(
+      2,
+    );
+  });
+
+  it('retries a P2034 transaction and completes the payment once', async () => {
+    const dto = {
+      id_invoice: 5,
+      tanggal: '2026-11-10',
+      jumlah: 40,
+      metode: 'CASH',
+    };
+    const serializationFailure = new Prisma.PrismaClientKnownRequestError(
+      'Transaction failed due to a write conflict or a deadlock',
+      { code: 'P2034', clientVersion: 'test' },
+    );
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.pembayaranInvoice.aggregate.mockResolvedValue({
+      _sum: { jumlah: 0 },
+    });
+    tx.pembayaranInvoice.create.mockResolvedValue({
+      id_pembayaran: 113,
+      id_invoice: 5,
+      jumlah: 40,
+      tanggal: new Date('2026-11-10'),
+      invoice,
+    });
+    prisma.$transaction
+      .mockRejectedValueOnce(serializationFailure)
+      .mockImplementationOnce(
+        (callback: (transaction: typeof tx) => Promise<unknown>) =>
+          callback(tx),
+      );
+
+    await expect(
+      service.create(dto, 'payment-serialization-retry-1'),
+    ).resolves.toBeDefined();
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(tx.pembayaranInvoice.create).toHaveBeenCalledTimes(1);
+    expect(tx.kartuPiutangOutlet.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops after three P2034 transaction attempts', async () => {
+    const serializationFailure = new Prisma.PrismaClientKnownRequestError(
+      'Transaction failed due to a write conflict or a deadlock',
+      { code: 'P2034', clientVersion: 'test' },
+    );
+    prisma.$transaction.mockRejectedValue(serializationFailure);
+
+    await expect(
+      service.create(
+        {
+          id_invoice: 5,
+          tanggal: '2026-11-10',
+          jumlah: 40,
+          metode: 'CASH',
+        },
+        'payment-serialization-exhausted-1',
+      ),
+    ).rejects.toBe(serializationFailure);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(3);
+    expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
+    expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
+  });
+
+  it('rethrows P2002 when no receipt exists for the requested key', async () => {
+    const uniqueConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      { code: 'P2002', clientVersion: 'test' },
+    );
+    prisma.$transaction.mockRejectedValueOnce(uniqueConflict);
+
+    await expect(
+      service.create(
+        {
+          id_invoice: 5,
+          tanggal: '2026-11-10',
+          jumlah: 40,
+          metode: 'CASH',
+        },
+        'payment-unrelated-unique-conflict-1',
+      ),
+    ).rejects.toBe(uniqueConflict);
+
+    expect(prisma.pembayaranInvoiceIdempotencyReceipt.findUnique).toHaveBeenCalledTimes(
+      2,
+    );
+    expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
+    expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects P2002 replay when the matching receipt has a different fingerprint', async () => {
+    const uniqueConflict = new Prisma.PrismaClientKnownRequestError(
+      'Unique constraint failed',
+      { code: 'P2002', clientVersion: 'test' },
+    );
+    prisma.pembayaranInvoiceIdempotencyReceipt.findUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        fingerprint: 'different-fingerprint',
+        response_snapshot: { id_pembayaran: 114 },
+      });
+    prisma.$transaction.mockRejectedValueOnce(uniqueConflict);
+
+    await expect(
+      service.create(
+        {
+          id_invoice: 5,
+          tanggal: '2026-11-10',
+          jumlah: 40,
+          metode: 'CASH',
+        },
+        'payment-p2002-mismatch-1',
+      ),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
+    expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
   });
 
 

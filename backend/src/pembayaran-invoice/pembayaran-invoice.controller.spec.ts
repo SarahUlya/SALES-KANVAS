@@ -82,14 +82,24 @@ describe('PembayaranInvoiceController', () => {
     expect(permissions).toContain('pembayaran-invoice:write');
   });
 
-  it('should delegate create to service', () => {
+  it('should delegate create and pass the idempotency key to service', () => {
     const dto = {} as any;
     const result = { id: 1 };
     service.create.mockReturnValue(result);
 
-    expect(controller.create(dto)).toBe(result);
-    expect(service.create).toHaveBeenCalledWith(dto);
+    expect(controller.create(dto, 'payment-request-1')).toBe(result);
+    expect(service.create).toHaveBeenCalledWith(dto, 'payment-request-1');
   });
+
+  it.each([undefined, 'invalid key!'])(
+    'should reject an invalid idempotency key: %s',
+    (idempotencyKey) => {
+      expect(() => controller.create({} as any, idempotencyKey)).toThrow(
+        'Invalid Idempotency-Key',
+      );
+      expect(service.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('should delegate findAll to service', () => {
     const result = [{ id: 1 }];
