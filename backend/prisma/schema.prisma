@@ -109,13 +109,15 @@ model Kendaraan {
 // ===== OUTLET =====
 
 model Outlet {
-  id_outlet   Int     @id @default(autoincrement())
-  id_wilayah  Int
-  nama_outlet String  @db.VarChar(100)
-  alamat      String? @db.Text
-  no_hp       String? @db.VarChar(20)
+  id_outlet      Int     @id @default(autoincrement())
+  id_wilayah     Int
+  id_tipe_harga  Int?
+  nama_outlet    String  @db.VarChar(100)
+  alamat         String? @db.Text
+  no_hp          String? @db.VarChar(20)
 
   wilayahKanvas       WilayahKanvas         @relation(fields: [id_wilayah], references: [id_wilayah])
+  tipeHarga           TipeHarga?            @relation(fields: [id_tipe_harga], references: [id_tipe_harga], onDelete: Restrict, onUpdate: Cascade)
   detailRencanaKanvas DetailRencanaKanvas[]
   invoiceOutlet       InvoiceOutlet[]
   kartuPiutangOutlet  KartuPiutangOutlet[]
@@ -131,6 +133,7 @@ model TipeHarga {
   id_tipe_harga Int    @id @default(autoincrement())
   nama_tipe     String @db.VarChar(50)
 
+  outlets     Outlet[]
   produkHarga ProdukHarga[]
 
   @@map("tipe_harga")
@@ -319,6 +322,7 @@ model ProdukHarga {
   produk    Produk    @relation(fields: [id_produk], references: [id_produk])
   tipeHarga TipeHarga @relation(fields: [id_tipe_harga], references: [id_tipe_harga])
 
+  @@unique([id_produk, id_tipe_harga])
   @@map("produk_harga")
 }
 

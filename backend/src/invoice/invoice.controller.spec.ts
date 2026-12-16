@@ -39,7 +39,7 @@ describe('InvoiceController', () => {
     expect(Reflect.get(controller, 'remove')).toBeUndefined();
   });
 
-  it('passes the optional idempotency key to the service', () => {
+  it('passes the required idempotency key to the service', () => {
     const dto = {} as CreateInvoiceDto;
 
     controller.create(dto, 'invoice-request-1');
@@ -48,6 +48,13 @@ describe('InvoiceController', () => {
       dto,
       'invoice-request-1',
     );
+  });
+
+  it('rejects a missing idempotency key', () => {
+    expect(() => controller.create({} as CreateInvoiceDto)).toThrow(
+      'Idempotency-Key is required',
+    );
+    expect(invoiceService.create).not.toHaveBeenCalled();
   });
 
   it('rejects an invalid idempotency key', () => {

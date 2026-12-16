@@ -1,23 +1,37 @@
 
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { FindAllInvoiceDto } from './dto/find-all-invoice.dto';
+import { createPembayaranInvoice } from '../pembayaran-invoice/pembayaran-invoice.helper';
+
+type InvoiceFingerprintSource = {
+  id_outlet: number;
+  id_rencana: number;
+  tanggal: string | Date;
+  status: string;
+  detailInvoice: Array<{
+    id_produk: number;
+    id_batch: number;
+    qty: number;
+  }>;
+};
 
 @Injectable()
 export class InvoiceService {
   constructor(private readonly prisma: PrismaService) { }
 
-  async create(dto: CreateInvoiceDto, idempotencyKey?: string) {
-    if (idempotencyKey) {
-      const existing = await this.findByIdempotencyKey(idempotencyKey);
-      if (existing) return existing;
-    }
+  async create(dto: CreateInvoiceDto, idempotencyKey: string) {
+    const fingerprint = this.createFingerprint(dto);
+    const existing = await this.findByIdempotencyKey(idempotencyKey);
+    if (existing) return this.replayOrConflict(existing, fingerprint);
 
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -28,7 +42,7 @@ export class InvoiceService {
           }),
           tx.outlet.findUnique({
             where: { id_outlet: dto.id_outlet },
-            select: { id_outlet: true },
+            select: { id_outlet: true, id_tipe_harga: true },
           }),
           tx.batchProduk.findMany({
             where: {
@@ -52,6 +66,12 @@ export class InvoiceService {
           throw new NotFoundException('Outlet tidak ditemukan');
         }
 
+        if (outlet.id_tipe_harga === null) {
+          throw new BadRequestException(
+            `Outlet ${outlet.id_outlet} belum memiliki tipe harga`,
+          );
+        }
+
         const batchById = new Map(
           batches.map((batch) => [batch.id_batch, batch.id_produk]),
         );
@@ -69,10 +89,50 @@ export class InvoiceService {
           }
         }
 
-        const total = dto.detailInvoice.reduce(
-          (sum, detail) => sum + detail.qty * detail.harga,
-          0,
+        const productIds = [
+          ...new Set(dto.detailInvoice.map((detail) => detail.id_produk)),
+        ];
+        const masterPrices = await tx.produkHarga.findMany({
+          where: {
+            id_tipe_harga: outlet.id_tipe_harga,
+            id_produk: { in: productIds },
+          },
+          select: { id_produk: true, harga: true },
+        });
+        const priceByProduct = new Map<number, Prisma.Decimal>();
+        for (const masterPrice of masterPrices) {
+          if (priceByProduct.has(masterPrice.id_produk)) {
+            throw new BadRequestException(
+              `Terdapat lebih dari satu harga untuk produk ${masterPrice.id_produk} dan tipe harga ${outlet.id_tipe_harga}`,
+            );
+          }
+          priceByProduct.set(
+            masterPrice.id_produk,
+            new Prisma.Decimal(masterPrice.harga),
+          );
+        }
+
+        const pricedDetails = dto.detailInvoice.map((detail) => {
+          const harga = priceByProduct.get(detail.id_produk);
+          if (harga === undefined) {
+            throw new BadRequestException(
+              `Harga untuk produk ${detail.id_produk} pada tipe harga ${outlet.id_tipe_harga} tidak tersedia`,
+            );
+          }
+
+          return {
+            id_produk: detail.id_produk,
+            id_batch: detail.id_batch,
+            qty: detail.qty,
+            harga,
+            subtotal: harga.mul(detail.qty),
+          };
+        });
+        const total = pricedDetails.reduce(
+          (sum, detail) => sum.add(detail.subtotal),
+          new Prisma.Decimal(0),
         );
+
         const invoice = await tx.invoiceOutlet.create({
           data: {
             id_outlet: dto.id_outlet,
@@ -81,14 +141,14 @@ export class InvoiceService {
             tanggal: new Date(dto.tanggal),
             status: dto.status,
             total,
-            jenis_transaksi: dto.jenis_transaksi,
+            jenis_transaksi: dto.status,
             detailInvoice: {
-              create: dto.detailInvoice.map((detail) => ({
+              create: pricedDetails.map((detail) => ({
                 id_produk: detail.id_produk,
                 id_batch: detail.id_batch,
                 qty: detail.qty,
                 harga: detail.harga,
-                subtotal: detail.qty * detail.harga,
+                subtotal: detail.subtotal,
               })),
             },
           },
@@ -137,7 +197,7 @@ export class InvoiceService {
           });
         }
 
-        if (invoice.jenis_transaksi === 'KREDIT') {
+        if (invoice.status === 'KREDIT') {
           await tx.kartuPiutangOutlet.create({
             data: {
               id_outlet: invoice.id_outlet,
@@ -148,22 +208,79 @@ export class InvoiceService {
               keterangan: `Piutang dari Invoice Outlet #${invoice.id_invoice}`,
             },
           });
+        } else {
+          await createPembayaranInvoice(tx, {
+            id_invoice: invoice.id_invoice,
+            tanggal: invoice.tanggal,
+            jumlah: invoice.total,
+            metode: 'CASH',
+          });
         }
 
         return invoice;
       });
     } catch (error) {
-      if (
-        idempotencyKey &&
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (this.isPrismaUniqueConflict(error)) {
         const existing = await this.findByIdempotencyKey(idempotencyKey);
-        if (existing) return existing;
+        if (existing) return this.replayOrConflict(existing, fingerprint);
       }
 
       throw error;
     }
+  }
+
+  private createFingerprint(source: InvoiceFingerprintSource): string {
+    const date = new Date(source.tanggal);
+    if (Number.isNaN(date.getTime())) {
+      throw new BadRequestException('Tanggal invoice tidak valid');
+    }
+
+    const canonicalPayload = JSON.stringify({
+      id_outlet: source.id_outlet,
+      id_rencana: source.id_rencana,
+      tanggal: date.toISOString().slice(0, 10),
+      status: source.status,
+      detailInvoice: source.detailInvoice.map((detail) => ({
+        id_produk: detail.id_produk,
+        id_batch: detail.id_batch,
+        qty: detail.qty,
+      })),
+    });
+
+    return createHash('sha256').update(canonicalPayload).digest('hex');
+  }
+
+  private replayOrConflict(
+    existing: Prisma.InvoiceOutletGetPayload<{
+      include: {
+        outlet: true;
+        rencanaKanvas: true;
+        detailInvoice: {
+          include: {
+            produk: true;
+            batch: true;
+          };
+        };
+      };
+    }>,
+    fingerprint: string,
+  ) {
+    if (this.createFingerprint(existing) !== fingerprint) {
+      throw new ConflictException(
+        'Idempotency-Key sudah digunakan dengan payload berbeda',
+      );
+    }
+
+    return existing;
+  }
+
+  private isPrismaUniqueConflict(
+    error: unknown,
+  ): error is Prisma.PrismaClientKnownRequestError {
+    return (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    );
   }
 
   private findByIdempotencyKey(idempotencyKey: string) {
@@ -173,6 +290,7 @@ export class InvoiceService {
         outlet: true,
         rencanaKanvas: true,
         detailInvoice: {
+          orderBy: { id_detail_invoice: 'asc' },
           include: {
             produk: true,
             batch: true,

@@ -12,6 +12,7 @@ import {
   UpdatePembayaranInvoiceDto,
 } from './dto/create-pembayaran-invoice.dto';
 import { Prisma } from '@prisma/client';
+import { createPembayaranInvoice } from './pembayaran-invoice.helper';
 
 @Injectable()
 export class PembayaranInvoiceService {
@@ -71,16 +72,11 @@ export class PembayaranInvoiceService {
               );
             }
 
-            const pembayaran = await tx.pembayaranInvoice.create({
-              data: {
-                id_invoice: dto.id_invoice,
-                tanggal: new Date(dto.tanggal),
-                jumlah: jumlahPembayaran,
-                metode: dto.metode,
-              },
-              include: {
-                invoice: true,
-              },
+            const pembayaran = await createPembayaranInvoice(tx, {
+              id_invoice: dto.id_invoice,
+              tanggal: new Date(dto.tanggal),
+              jumlah: jumlahPembayaran,
+              metode: dto.metode,
             });
 
             await tx.kartuPiutangOutlet.create({

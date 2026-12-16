@@ -40,11 +40,15 @@ export class InvoiceController {
   @ApiOperation({ summary: 'Membuat Invoice' })
   @ApiHeader({
     name: 'Idempotency-Key',
-    required: false,
+    required: true,
     description: 'Key untuk mencegah pembuatan Invoice duplikat',
   })
   @ApiResponse({ status: 201, description: 'Invoice berhasil dibuat' })
   @ApiResponse({ status: 400, description: 'Data tidak valid' })
+  @ApiResponse({
+    status: 409,
+    description: 'Idempotency-Key sudah digunakan dengan payload berbeda',
+  })
   @ApiResponse({ status: 401, description: 'Tidak terautentikasi' })
   @ApiResponse({ status: 403, description: 'Tidak memiliki izin' })
   @RequirePermission('invoice:write')
@@ -53,10 +57,11 @@ export class InvoiceController {
     @Body() dto: CreateInvoiceDto,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    if (
-      idempotencyKey &&
-      !/^[\w-]{1,100}$/.test(idempotencyKey)
-    ) {
+    if (!idempotencyKey) {
+      throw new BadRequestException('Idempotency-Key is required');
+    }
+
+    if (!/^[\w-]{1,100}$/.test(idempotencyKey)) {
       throw new BadRequestException('Invalid Idempotency-Key');
     }
 

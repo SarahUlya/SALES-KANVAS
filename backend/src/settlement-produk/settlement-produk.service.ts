@@ -60,13 +60,9 @@ export class SettlementProdukService {
     }>();
 
     for (const invoice of plan.invoiceOutlet) {
-      if (
-        !['TUNAI', 'KREDIT', 'SAMPLE'].includes(
-          invoice.jenis_transaksi ?? '',
-        )
-      ) {
+      if (!['TUNAI', 'KREDIT'].includes(invoice.status)) {
         throw new BadRequestException(
-          `Jenis transaksi Invoice #${invoice.id_invoice} belum valid atau belum diisi`,
+          `Status Invoice #${invoice.id_invoice} belum valid atau belum diisi`,
         );
       }
 
@@ -77,12 +73,10 @@ export class SettlementProdukService {
           sample: 0,
         };
 
-        if (invoice.jenis_transaksi === 'TUNAI') {
+        if (invoice.status === 'TUNAI') {
           current.tunai += detail.qty;
-        } else if (invoice.jenis_transaksi === 'KREDIT') {
+        } else if (invoice.status === 'KREDIT') {
           current.kredit += detail.qty;
-        } else if (invoice.jenis_transaksi === 'SAMPLE') {
-          current.sample += detail.qty;
         }
 
         usedByProduct.set(detail.id_produk, current);
