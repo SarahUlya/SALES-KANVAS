@@ -54,6 +54,7 @@ describe('ProdukOut source_type', () => {
       },
       produkOut: { create },
       mutasiBatch: { create: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 1 }]),
     };
     const prisma = {
       $transaction: jest.fn((callback) => callback(transaction)),

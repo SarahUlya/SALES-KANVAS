@@ -14,11 +14,16 @@ describe('InvoiceService', () => {
     outlet: { findUnique: jest.fn() },
     batchProduk: { findMany: jest.fn() },
     produkHarga: { findMany: jest.fn() },
-    invoiceOutlet: { create: jest.fn() },
+    invoiceOutlet: { create: jest.fn(), findUnique: jest.fn() },
     pembayaranInvoice: { create: jest.fn() },
     kartuPiutangOutlet: { create: jest.fn() },
     stokSales: { updateMany: jest.fn() },
-    mutasiStokSales: { create: jest.fn() },
+    mutasiStokSales: {
+      create: jest.fn(),
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 12 }]),
   };
   const prisma = {
     $transaction: jest.fn(),
@@ -73,10 +78,14 @@ describe('InvoiceService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     nextIdempotencyKey = 0;
-    tx.rencanaKanvas.findUnique.mockResolvedValue({ id_rencana: 12 });
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 12,
+      status: 'KOMPLIT',
+    });
     tx.outlet.findUnique.mockResolvedValue({
       id_outlet: 8,
       id_tipe_harga: 1,
+      tipeHarga: { is_active: true },
     });
     tx.batchProduk.findMany.mockResolvedValue([
       { id_batch: 31, id_produk: 3 },
@@ -141,7 +150,13 @@ describe('InvoiceService', () => {
   });
 
   it('paginates invoices and searches by outlet name', async () => {
-    const invoices = [{ id_invoice: 90 }];
+    const invoices = [{
+      id_invoice: 90,
+      outlet: { id_outlet: 8, id_tipe_harga: 1 },
+      detailInvoice: [
+        { id_produk: 3, harga: new Prisma.Decimal(80), subtotal: new Prisma.Decimal(160) },
+      ],
+    }];
     prisma.invoiceOutlet.findMany.mockResolvedValue(invoices);
     prisma.invoiceOutlet.count.mockResolvedValue(11);
 
@@ -192,6 +207,91 @@ describe('InvoiceService', () => {
     expect(prisma.invoiceOutlet.count).toHaveBeenCalledWith({ where: {} });
   });
 
+  it('returns a historical snapshot without rereading the current price or type status', async () => {
+    const invoice = {
+      id_invoice: 91,
+      outlet: { id_outlet: 8, id_tipe_harga: 1 },
+      detailInvoice: [
+        {
+          id_detail_invoice: 1,
+          id_produk: 3,
+          id_batch: 31,
+          qty: 2,
+          harga: new Prisma.Decimal(80),
+          subtotal: new Prisma.Decimal(160),
+          produk: {},
+          batch: {},
+        },
+      ],
+    };
+    prisma.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.outlet.findUnique.mockResolvedValue({
+      id_outlet: 8,
+      id_tipe_harga: 1,
+      tipeHarga: { is_active: false },
+    });
+    tx.produkHarga.findMany.mockResolvedValue([
+      { id_produk: 3, harga: new Prisma.Decimal(999) },
+    ]);
+
+    await expect(service.findOne(91)).resolves.toBe(invoice);
+
+    expect(prisma.invoiceOutlet.findUnique).toHaveBeenCalledWith({
+      where: { id_invoice: 91 },
+      include: {
+        outlet: true,
+        rencanaKanvas: true,
+        detailInvoice: {
+          include: { produk: true, batch: true },
+        },
+      },
+    });
+    expect(invoice.detailInvoice[0].harga.toString()).toBe('80');
+    expect(invoice.detailInvoice[0].subtotal.toString()).toBe('160');
+    expect(tx.outlet.findUnique).not.toHaveBeenCalled();
+    expect(tx.produkHarga.findMany).not.toHaveBeenCalled();
+  });
+
+  it('creates an invoice for a KOMPLIT Plan and outlet with an active price type', async () => {
+    await createInvoice(createDto('TUNAI'));
+
+    expect(tx.rencanaKanvas.findUnique).toHaveBeenCalledWith({
+      where: { id_rencana: 12 },
+      select: { id_rencana: true, status: true },
+    });
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.rencanaKanvas.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(tx.outlet.findUnique).toHaveBeenCalledWith({
+      where: { id_outlet: 8 },
+      select: {
+        id_outlet: true,
+        id_tipe_harga: true,
+        tipeHarga: { select: { is_active: true } },
+      },
+    });
+    expect(tx.invoiceOutlet.create).toHaveBeenCalled();
+  });
+
+  it.each(['DISETUJUI', 'DRAFT'] as const)(
+    'rejects a new invoice when the Plan is %s',
+    async (status) => {
+      tx.rencanaKanvas.findUnique.mockResolvedValue({
+        id_rencana: 12,
+        status,
+      });
+
+      await expect(createInvoice(createDto('TUNAI'))).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+
+      expect(tx.invoiceOutlet.create).not.toHaveBeenCalled();
+      expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+      expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+    },
+  );
+
   it('stores the idempotency key with a newly created invoice', async () => {
     const idempotencyKey = 'invoice-request-1';
 
@@ -230,6 +330,10 @@ describe('InvoiceService', () => {
         .mockResolvedValueOnce(existing);
 
       await service.create(createDto(status), idempotencyKey);
+      tx.rencanaKanvas.findUnique.mockResolvedValue({
+        id_rencana: 12,
+        status: 'DRAFT',
+      });
       await expect(
         service.create(createDto(status), idempotencyKey),
       ).resolves.toEqual(existing);
@@ -243,6 +347,7 @@ describe('InvoiceService', () => {
       expect(tx.kartuPiutangOutlet.create).toHaveBeenCalledTimes(
         status === 'KREDIT' ? 1 : 0,
       );
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -438,6 +543,7 @@ describe('InvoiceService', () => {
             tanggal: new Date('2026-11-09'),
             debit: new Prisma.Decimal(160),
             kredit: 0,
+            sumber: 'INVOICE_AWAL',
             keterangan: 'Piutang dari Invoice Outlet #90',
           },
         });
@@ -503,10 +609,28 @@ describe('InvoiceService', () => {
     tx.outlet.findUnique.mockResolvedValue({
       id_outlet: 8,
       id_tipe_harga: null,
+      tipeHarga: null,
     });
 
     await expect(createInvoice(createDto('TUNAI'))).rejects.toThrow(
       'Outlet 8 belum memiliki tipe harga',
+    );
+
+    expect(tx.produkHarga.findMany).not.toHaveBeenCalled();
+    expect(tx.invoiceOutlet.create).not.toHaveBeenCalled();
+    expect(tx.stokSales.updateMany).not.toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects an outlet with an inactive price type before creating an invoice', async () => {
+    tx.outlet.findUnique.mockResolvedValue({
+      id_outlet: 8,
+      id_tipe_harga: 1,
+      tipeHarga: { is_active: false },
+    });
+
+    await expect(createInvoice(createDto('TUNAI'))).rejects.toThrow(
+      'Tipe Harga 1 pada Outlet 8 tidak aktif',
     );
 
     expect(tx.produkHarga.findMany).not.toHaveBeenCalled();
@@ -569,5 +693,106 @@ describe('InvoiceService', () => {
       BadRequestException,
     );
     expect(tx.invoiceOutlet.create).not.toHaveBeenCalled();
+  });
+
+  describe('cancelStockInTransaction', () => {
+    beforeEach(() => {
+      tx.invoiceOutlet.findUnique.mockResolvedValue({
+        id_invoice: 91,
+        id_rencana: 12,
+        detailInvoice: [
+          {
+            id_detail_invoice: 1,
+            id_batch: 31,
+            qty: 2,
+          },
+        ],
+      });
+    });
+
+    it('successfully restores stock and creates compensating MASUK mutation', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 50,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'NORMAL',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue(null);
+      tx.stokSales.updateMany.mockResolvedValue({ count: 1 });
+      tx.mutasiStokSales.create.mockResolvedValue({});
+
+      await service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 91);
+
+      expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
+        where: { id_rencana: 12, id_batch: 31, kondisi: 'NORMAL' },
+        data: { stok: { increment: 2 } },
+      });
+      expect(tx.mutasiStokSales.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            jenis: 'MASUK',
+            qty: 2,
+            reversal_of_id: 50,
+          }),
+        }),
+      );
+    });
+
+    it('rejects when source KELUAR mutation is missing', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 91),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects when multiple source KELUAR mutations exist', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        { id_mutasi_stok_sales: 50, id_rencana: 12, id_batch: 31, kondisi: 'NORMAL', qty: 2 },
+        { id_mutasi_stok_sales: 51, id_rencana: 12, id_batch: 31, kondisi: 'NORMAL', qty: 2 },
+      ]);
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 91),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects double reversal when source mutation is already reversed', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 50,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'NORMAL',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue({ id_mutasi_stok_sales: 99 });
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 91),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('fails and rolls back when stock recovery updateMany count is not 1', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 50,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'NORMAL',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue(null);
+      tx.stokSales.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 91),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 });

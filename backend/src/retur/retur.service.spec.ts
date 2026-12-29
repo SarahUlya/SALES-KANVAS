@@ -1,5 +1,6 @@
 
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ReturService } from './retur.service';
 
@@ -10,10 +11,11 @@ describe('ReturService', () => {
     rencanaKanvas: { findUnique: jest.fn() },
     detailRencanaKanvas: { findFirst: jest.fn() },
     batchProduk: { findUnique: jest.fn() },
-    invoiceReturProduk: { create: jest.fn() },
-    stokSales: { upsert: jest.fn() },
-    mutasiStokSales: { create: jest.fn() },
+    invoiceReturProduk: { create: jest.fn(), findUnique: jest.fn() },
+    stokSales: { upsert: jest.fn(), updateMany: jest.fn() },
+    mutasiStokSales: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
     kartuPiutangOutlet: { create: jest.fn() },
+    $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 12 }]),
   };
 
   const prisma = {
@@ -77,6 +79,10 @@ describe('ReturService', () => {
   it('creates return and adds stock with RETUR condition', async () => {
     await service.create(createDto('TUNAI'));
 
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.rencanaKanvas.findUnique.mock.invocationCallOrder[0],
+    );
     expect(tx.invoiceReturProduk.create).toHaveBeenCalledTimes(1);
     expect(tx.stokSales.upsert).toHaveBeenCalledWith({
       where: {
@@ -215,5 +221,128 @@ describe('ReturService', () => {
     );
 
     expect(prisma.invoiceReturProduk.delete).not.toHaveBeenCalled();
+  });
+
+  describe('cancelStockInTransaction', () => {
+    beforeEach(() => {
+      tx.invoiceReturProduk.findUnique.mockResolvedValue({
+        id_retur: 90,
+        id_rencana: 12,
+        detailRetur: [
+          {
+            id_detail_retur: 700,
+            id_batch: 31,
+            qty: 2,
+          },
+        ],
+      });
+    });
+
+    it('successfully reverses RETUR stock and creates compensating KELUAR mutation', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 60,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'RETUR',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue(null);
+      tx.stokSales.updateMany.mockResolvedValue({ count: 1 });
+      tx.mutasiStokSales.create.mockResolvedValue({});
+
+      await service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90);
+
+      expect(tx.$queryRaw).toHaveBeenCalledWith(
+        expect.any(Array),
+        12,
+      );
+      expect(tx.stokSales.updateMany).toHaveBeenCalledWith({
+        where: { id_rencana: 12, id_batch: 31, kondisi: 'RETUR', stok: { gte: 2 } },
+        data: { stok: { decrement: 2 } },
+      });
+      expect(tx.mutasiStokSales.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            jenis: 'KELUAR',
+            kondisi: 'RETUR',
+            qty: 2,
+            reversal_of_id: 60,
+          }),
+        }),
+      );
+    });
+
+    it('rejects when source MASUK RETUR mutation is missing', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([]);
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects when multiple source MASUK RETUR mutations exist', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        { id_mutasi_stok_sales: 60, id_rencana: 12, id_batch: 31, kondisi: 'RETUR', qty: 2 },
+        { id_mutasi_stok_sales: 61, id_rencana: 12, id_batch: 31, kondisi: 'RETUR', qty: 2 },
+      ]);
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects double reversal when source mutation is already reversed', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 60,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'RETUR',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue({ id_mutasi_stok_sales: 99 });
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects when RETUR stock is insufficient', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 60,
+          id_rencana: 12,
+          id_batch: 31,
+          kondisi: 'RETUR',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue(null);
+      tx.stokSales.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects when source mutation plan or batch does not match', async () => {
+      tx.mutasiStokSales.findMany.mockResolvedValue([
+        {
+          id_mutasi_stok_sales: 60,
+          id_rencana: 99,
+          id_batch: 31,
+          kondisi: 'RETUR',
+          qty: 2,
+        },
+      ]);
+      tx.mutasiStokSales.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.cancelStockInTransaction(tx as unknown as Prisma.TransactionClient, 90),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 });

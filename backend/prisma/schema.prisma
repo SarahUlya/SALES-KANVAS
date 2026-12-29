@@ -73,9 +73,10 @@ model Karyawan {
   status      String? @db.VarChar(20)
 
   user              User                @relation(fields: [id_user], references: [id_user])
-  rencanaKanvas     RencanaKanvas[]
-  kasbonProduk      KasbonProduk[]
-  kasbonOperasional KasbonOperasional[]
+  rencanaKanvas        RencanaKanvas[]
+  rencanaKanvasAnggota RencanaKanvasKaryawan[]
+  kasbonProduk         KasbonProduk[]
+  kasbonOperasional    KasbonOperasional[]
 
   @@map("karyawan")
 }
@@ -130,8 +131,9 @@ model Outlet {
 // ===== TIPE HARGA =====
 
 model TipeHarga {
-  id_tipe_harga Int    @id @default(autoincrement())
-  nama_tipe     String @db.VarChar(50)
+  id_tipe_harga Int     @id @default(autoincrement())
+  nama_tipe     String  @db.VarChar(50)
+  is_active     Boolean @default(false)
 
   outlets     Outlet[]
   produkHarga ProdukHarga[]
@@ -189,6 +191,7 @@ model RencanaKanvas {
   karyawan          Karyawan              @relation(fields: [id_karyawan], references: [id_karyawan])
   kendaraan         Kendaraan             @relation(fields: [id_kendaraan], references: [id_kendaraan])
   wilayahKanvas     WilayahKanvas         @relation(fields: [id_wilayah], references: [id_wilayah])
+  anggota           RencanaKanvasKaryawan[]
   detailRencana     DetailRencanaKanvas[]
   produkOut         ProdukOut[]
   invoiceOutlet     InvoiceOutlet[]
@@ -199,6 +202,20 @@ model RencanaKanvas {
   settlementProduk  SettlementProduk?
 
   @@map("rencana_kanvas")
+}
+
+model RencanaKanvasKaryawan {
+  id_rencana  Int
+  id_karyawan Int
+  role        String?
+  is_primary  Boolean @default(false)
+
+  rencanaKanvas RencanaKanvas @relation(fields: [id_rencana], references: [id_rencana], onDelete: Restrict)
+  karyawan      Karyawan      @relation(fields: [id_karyawan], references: [id_karyawan], onDelete: Restrict)
+
+  @@unique([id_rencana, id_karyawan])
+  @@index([id_karyawan])
+  @@map("rencana_kanvas_karyawan")
 }
 
 // ===== DETAIL RENCANA KANVAS =====
@@ -476,16 +493,26 @@ model DetailInvoiceReturProduk {
 
 // ===== KARTU PIUTANG OUTLET =====
 
+enum SumberPiutang {
+  INVOICE_AWAL
+  PEMBAYARAN
+  RETUR
+  MANUAL
+
+  @@map("sumber_piutang")
+}
+
 model KartuPiutangOutlet {
-  id_piutang    Int      @id @default(autoincrement())
+  id_piutang    Int            @id @default(autoincrement())
   id_outlet     Int
   id_invoice    Int?
-  id_retur      Int?     @unique
-  tanggal       DateTime @db.Date
-  debit         Decimal  @db.Decimal(14, 2)
-  kredit        Decimal  @db.Decimal(14, 2)
-  keterangan    String?  @db.VarChar(255)
-  id_pembayaran Int?     @unique
+  id_retur      Int?           @unique
+  tanggal       DateTime       @db.Date
+  debit         Decimal        @db.Decimal(14, 2)
+  kredit        Decimal        @db.Decimal(14, 2)
+  keterangan    String?        @db.VarChar(255)
+  id_pembayaran Int?           @unique
+  sumber        SumberPiutang?
 
   pembayaranInvoice PembayaranInvoice?  @relation(fields: [id_pembayaran], references: [id_pembayaran], onDelete: Restrict)
   outlet            Outlet              @relation(fields: [id_outlet], references: [id_outlet])

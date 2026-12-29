@@ -21,6 +21,7 @@ import {
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permission.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
+import { ResponseMessage } from '../common/decorators/response-message.decorator';
 import { KasbonProdukService } from './kasbon_produk.service';
 import { UpdateKasbonProdukDto } from './dto/update-kasbon_produk.dto';
 import { OnloadingKasbonProdukDto } from './dto/onloading-kasbon-produk.dto';
@@ -65,6 +66,19 @@ export class KasbonProdukController {
   @RequirePermission('kasbon-produk:read')
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.kasbonProdukService.findOne(id);
+  }
+
+  @Patch(':id/approve')
+  @ApiOperation({ summary: 'Menyetujui Kasbon Produk' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Kasbon Produk' })
+  @ApiResponse({ status: 200, description: 'Kasbon Produk berhasil disetujui' })
+  @ApiResponse({ status: 400, description: 'Status Kasbon Produk tidak valid' })
+  @ApiResponse({ status: 403, description: 'Tidak memiliki permission' })
+  @ApiResponse({ status: 404, description: 'Kasbon Produk tidak ditemukan' })
+  @RequirePermission('kasbon-produk:approve')
+  @ResponseMessage('Kasbon Produk berhasil disetujui')
+  approve(@Param('id', ParseIntPipe) id: number) {
+    return this.kasbonProdukService.approve(id);
   }
 
   @Patch(':id/onloading')

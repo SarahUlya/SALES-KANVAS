@@ -14,11 +14,17 @@ describe('PembayaranInvoiceService', () => {
     invoiceOutlet: {
       findUnique: jest.fn(),
     },
+    rencanaKanvas: {
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+    },
+    $queryRaw: jest.fn(),
     pembayaranInvoice: {
       aggregate: jest.fn(),
       create: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
+      delete: jest.fn(),
     },
     pembayaranInvoiceIdempotencyReceipt: {
       create: jest.fn(),
@@ -26,6 +32,7 @@ describe('PembayaranInvoiceService', () => {
     },
     kartuPiutangOutlet: {
       create: jest.fn(),
+      deleteMany: jest.fn(),
     },
   };
 
@@ -44,6 +51,7 @@ describe('PembayaranInvoiceService', () => {
 
   const invoice = {
     id_invoice: 5,
+    id_rencana: 15,
     id_outlet: 10,
     status: 'KREDIT',
     total: 100,
@@ -53,6 +61,11 @@ describe('PembayaranInvoiceService', () => {
   beforeEach(() => {
     jest.resetAllMocks();
 
+    tx.$queryRaw.mockImplementation(
+      async (_query: TemplateStringsArray, idRencana: number) => [
+        { id_rencana: idRencana },
+      ],
+    );
     prisma.$transaction.mockImplementation(
       (callback: (transaction: typeof tx) => Promise<unknown>) =>
         callback(tx),
@@ -67,6 +80,14 @@ describe('PembayaranInvoiceService', () => {
       }),
     );
     tx.kartuPiutangOutlet.create.mockResolvedValue({});
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 15,
+      status: 'KOMPLIT',
+    });
+    tx.rencanaKanvas.findMany.mockResolvedValue([
+      { id_rencana: 15, status: 'KOMPLIT' },
+      { id_rencana: 12, status: 'KOMPLIT' },
+    ]);
 
     service = new PembayaranInvoiceService(
       prisma as unknown as PrismaService,
@@ -98,6 +119,16 @@ describe('PembayaranInvoiceService', () => {
       metode: 'CASH',
     }, idempotencyKey);
 
+    expect(tx.invoiceOutlet.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.pembayaranInvoice.aggregate.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.pembayaranInvoice.create.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.calls[0][1]).toBe(15);
     expect(tx.pembayaranInvoice.create).toHaveBeenCalled();
     expect(tx.pembayaranInvoiceIdempotencyReceipt.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ idempotency_key: idempotencyKey }),
@@ -192,6 +223,28 @@ describe('PembayaranInvoiceService', () => {
     ).rejects.toThrow('Invoice tidak ditemukan');
   });
 
+  it('rejects payment for an invoice belonging to a BATAL plan', async () => {
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 12,
+      status: 'BATAL',
+    });
+
+    await expect(
+      service.create({
+        id_invoice: 5,
+        tanggal: '2026-11-10',
+        jumlah: 40,
+        metode: 'CASH',
+      }, 'payment-batal-plan'),
+    ).rejects.toThrow(
+      'Pembayaran tidak dapat dibuat untuk Invoice dari Plan yang sudah dibatalkan',
+    );
+
+    expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
+    expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
+  });
+
   it('propagates receivable creation failure', async () => {
     tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
     tx.pembayaranInvoice.aggregate.mockResolvedValue({
@@ -259,6 +312,7 @@ describe('PembayaranInvoiceService', () => {
     expect(tx.pembayaranInvoice.create).not.toHaveBeenCalled();
     expect(tx.kartuPiutangOutlet.create).not.toHaveBeenCalled();
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
   });
 
   it('rejects reusing a key with a different payload', async () => {
@@ -521,6 +575,7 @@ describe('PembayaranInvoiceService', () => {
       tanggal: new Date('2026-11-09'),
       invoice: {
         id_invoice: 5,
+        id_rencana: 15,
         status: 'KREDIT',
       },
       kartuPiutang: null,
@@ -528,6 +583,7 @@ describe('PembayaranInvoiceService', () => {
 
     tx.invoiceOutlet.findUnique.mockResolvedValue({
       id_invoice: 5,
+      id_rencana: 15,
       id_outlet: 10,
       status: 'SAMPLE',
       total: 100,
@@ -548,6 +604,7 @@ describe('PembayaranInvoiceService', () => {
       tanggal: new Date('2026-11-09'),
       invoice: {
         id_invoice: 5,
+        id_rencana: 15,
         status: 'SAMPLE',
       },
       kartuPiutang: null,
@@ -555,6 +612,7 @@ describe('PembayaranInvoiceService', () => {
 
     tx.invoiceOutlet.findUnique.mockResolvedValue({
       id_invoice: 5,
+      id_rencana: 15,
       id_outlet: 10,
       status: 'SAMPLE',
       total: 100,
@@ -565,6 +623,72 @@ describe('PembayaranInvoiceService', () => {
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(tx.pembayaranInvoice.update).not.toHaveBeenCalled();
+  });
+
+  it('locks source and destination Plans in ascending order when moving a payment across Plans', async () => {
+    const sourceInvoice = {
+      ...invoice,
+      id_rencana: 25,
+    };
+    const targetInvoice = {
+      ...invoice,
+      id_invoice: 6,
+      id_rencana: 7,
+    };
+    tx.pembayaranInvoice.findUnique.mockResolvedValue({
+      id_pembayaran: 20,
+      id_invoice: 5,
+      jumlah: 50,
+      tanggal: new Date('2026-11-09'),
+      invoice: sourceInvoice,
+      kartuPiutang: null,
+    });
+    tx.invoiceOutlet.findUnique.mockResolvedValue(targetInvoice);
+    tx.pembayaranInvoice.aggregate.mockResolvedValue({
+      _sum: { jumlah: 0 },
+    });
+
+    await service.update(20, { id_invoice: 6, jumlah: 50 });
+
+    expect(tx.$queryRaw.mock.calls.map((call) => call[1])).toEqual([7, 25]);
+    expect(tx.pembayaranInvoice.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.invoiceOutlet.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.pembayaranInvoice.findUnique.mock.invocationCallOrder[1],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.pembayaranInvoice.update.mock.invocationCallOrder[0],
+    );
+    const updateArgs = tx.pembayaranInvoice.update.mock.calls[0][0];
+    expect(updateArgs.where).toEqual({ id_pembayaran: 20 });
+    expect(updateArgs.data.id_invoice).toBe(6);
+    expect(updateArgs.data.jumlah.toString()).toBe('50');
+  });
+
+  it('locks the Invoice Plan before deleting its receivable and payment', async () => {
+    tx.pembayaranInvoice.findUnique.mockResolvedValue({
+      id_pembayaran: 20,
+      id_invoice: 5,
+    });
+    tx.invoiceOutlet.findUnique.mockResolvedValue(invoice);
+
+    await service.remove(20);
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.calls[0][1]).toBe(15);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.pembayaranInvoice.findUnique.mock.invocationCallOrder[1],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.kartuPiutangOutlet.deleteMany.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.pembayaranInvoice.delete.mock.invocationCallOrder[0],
+    );
   });
 
 });

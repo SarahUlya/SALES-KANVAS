@@ -1,55 +1,112 @@
-
 import {
   BadRequestException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma, SumberPiutang } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { lockPlanForUpdate } from '../plan/plan-lock.helper';
 import {
   CreateKartuPiutangOutletDto,
   UpdateKartuPiutangOutletDto,
 } from './dto/create-kartu-piutang.dto';
+
+async function lockInvoiceForUpdate(
+  tx: Prisma.TransactionClient,
+  idInvoice: number,
+): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ id_invoice: number }>>`
+    SELECT "id_invoice"
+    FROM "invoice_outlet"
+    WHERE "id_invoice" = ${idInvoice}
+    FOR UPDATE
+  `;
+
+  if (rows.length === 0) {
+    throw new NotFoundException('Invoice tidak ditemukan');
+  }
+}
+
+async function lockKartuPiutangForUpdate(
+  tx: Prisma.TransactionClient,
+  idPiutang: number,
+): Promise<void> {
+  const rows = await tx.$queryRaw<Array<{ id_piutang: number }>>`
+    SELECT "id_piutang"
+    FROM "kartu_piutang_outlet"
+    WHERE "id_piutang" = ${idPiutang}
+    FOR UPDATE
+  `;
+
+  if (rows.length === 0) {
+    throw new NotFoundException('Data kartu piutang outlet tidak ditemukan');
+  }
+}
 
 @Injectable()
 export class KartuPiutangOutletService {
   constructor(private readonly prisma: PrismaService) { }
 
   async create(dto: CreateKartuPiutangOutletDto) {
-    const invoice = await this.prisma.invoiceOutlet.findUnique({
+    const preReadInvoice = await this.prisma.invoiceOutlet.findUnique({
       where: { id_invoice: dto.id_invoice },
+      select: { id_invoice: true, id_rencana: true, status: true },
     });
 
-    if (!invoice) {
+    if (!preReadInvoice) {
       throw new NotFoundException('Invoice tidak ditemukan');
     }
 
-    if (invoice.status !== 'KREDIT') {
-      throw new BadRequestException(
-        'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
-      );
-    }
+    return this.prisma.$transaction(async (tx) => {
+      if (preReadInvoice.id_rencana !== null) {
+        await lockPlanForUpdate(tx, preReadInvoice.id_rencana);
+      }
 
-    const outlet = await this.prisma.outlet.findUnique({
-      where: { id_outlet: dto.id_outlet },
-    });
+      await lockInvoiceForUpdate(tx, dto.id_invoice);
 
-    if (!outlet) {
-      throw new NotFoundException('Outlet tidak ditemukan');
-    }
+      const invoice = await tx.invoiceOutlet.findUnique({
+        where: { id_invoice: dto.id_invoice },
+      });
 
-    return this.prisma.kartuPiutangOutlet.create({
-      data: {
-        id_outlet: dto.id_outlet,
-        id_invoice: dto.id_invoice,
-        tanggal: new Date(dto.tanggal),
-        debit: dto.debit,
-        kredit: dto.kredit,
-        keterangan: dto.keterangan,
-      },
-      include: {
-        outlet: true,
-        invoice: true,
-      },
+      if (!invoice) {
+        throw new NotFoundException('Invoice tidak ditemukan');
+      }
+
+      if (invoice.id_rencana !== preReadInvoice.id_rencana) {
+        throw new BadRequestException(
+          'Plan Invoice berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+
+      if (invoice.status !== 'KREDIT') {
+        throw new BadRequestException(
+          'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
+        );
+      }
+
+      const outlet = await tx.outlet.findUnique({
+        where: { id_outlet: dto.id_outlet },
+      });
+
+      if (!outlet) {
+        throw new NotFoundException('Outlet tidak ditemukan');
+      }
+
+      return tx.kartuPiutangOutlet.create({
+        data: {
+          id_outlet: dto.id_outlet,
+          id_invoice: dto.id_invoice,
+          tanggal: new Date(dto.tanggal),
+          debit: dto.debit,
+          kredit: dto.kredit,
+          sumber: SumberPiutang.MANUAL,
+          keterangan: dto.keterangan,
+        },
+        include: {
+          outlet: true,
+          invoice: true,
+        },
+      });
     });
   }
 
@@ -88,98 +145,214 @@ export class KartuPiutangOutletService {
     id: number,
     dto: UpdateKartuPiutangOutletDto,
   ) {
-    const existing = await this.findOne(id);
+    const preReadPiutang = await this.prisma.kartuPiutangOutlet.findUnique({
+      where: { id_piutang: id },
+      select: { id_invoice: true, sumber: true },
+    });
 
-    if (existing.id_pembayaran !== null) {
+    if (!preReadPiutang) {
+      throw new NotFoundException('Data kartu piutang outlet tidak ditemukan');
+    }
+
+    if (preReadPiutang.sumber !== SumberPiutang.MANUAL) {
       throw new BadRequestException(
-        'Catatan piutang dari pembayaran harus diubah melalui data pembayaran',
+        'Hanya catatan piutang manual yang dapat diubah',
       );
     }
 
-    if (existing.id_retur !== null) {
-      throw new BadRequestException(
-        'Catatan piutang dari retur harus diubah melalui data retur',
-      );
-    }
+    const targetInvoiceId = dto.id_invoice ?? preReadPiutang.id_invoice;
 
-    const invoiceId = dto.id_invoice ?? existing.id_invoice;
-
-    if (invoiceId === null) {
+    if (targetInvoiceId === null) {
       throw new BadRequestException(
         'Catatan piutang harus memiliki invoice',
       );
     }
 
-    const invoice = await this.prisma.invoiceOutlet.findUnique({
-      where: { id_invoice: invoiceId },
-    });
+    const [oldInvoicePre, targetInvoicePre] = await Promise.all([
+      preReadPiutang.id_invoice !== null
+        ? this.prisma.invoiceOutlet.findUnique({
+            where: { id_invoice: preReadPiutang.id_invoice },
+            select: { id_invoice: true, id_rencana: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.invoiceOutlet.findUnique({
+        where: { id_invoice: targetInvoiceId },
+        select: { id_invoice: true, id_rencana: true },
+      }),
+    ]);
 
-    if (!invoice) {
+    if (!targetInvoicePre) {
       throw new NotFoundException('Invoice tidak ditemukan');
     }
 
-    if (invoice.status !== 'KREDIT') {
-      throw new BadRequestException(
-        'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
-      );
-    }
+    return this.prisma.$transaction(async (tx) => {
+      const planIds = [
+        ...new Set(
+          [oldInvoicePre?.id_rencana, targetInvoicePre.id_rencana].filter(
+            (planId): planId is number => planId !== null && planId !== undefined,
+          ),
+        ),
+      ].sort((a, b) => a - b);
 
-    if (dto.id_outlet !== undefined) {
-      const outlet = await this.prisma.outlet.findUnique({
-        where: { id_outlet: dto.id_outlet },
+      for (const planId of planIds) {
+        await lockPlanForUpdate(tx, planId);
+      }
+
+      const invoiceIds = [
+        ...new Set(
+          [preReadPiutang.id_invoice, targetInvoiceId].filter(
+            (invId): invId is number => invId !== null && invId !== undefined,
+          ),
+        ),
+      ].sort((a, b) => a - b);
+
+      for (const invId of invoiceIds) {
+        await lockInvoiceForUpdate(tx, invId);
+      }
+
+      await lockKartuPiutangForUpdate(tx, id);
+
+      const existing = await tx.kartuPiutangOutlet.findUnique({
+        where: { id_piutang: id },
+        include: {
+          outlet: true,
+          invoice: true,
+        },
       });
 
-      if (!outlet) {
-        throw new NotFoundException('Outlet tidak ditemukan');
+      if (!existing) {
+        throw new NotFoundException('Data kartu piutang outlet tidak ditemukan');
       }
-    }
 
-    return this.prisma.kartuPiutangOutlet.update({
-      where: { id_piutang: id },
-      data: {
-        ...(dto.id_outlet !== undefined && {
-          id_outlet: dto.id_outlet,
-        }),
-        ...(dto.id_invoice !== undefined && {
-          id_invoice: dto.id_invoice,
-        }),
-        ...(dto.tanggal !== undefined && {
-          tanggal: new Date(dto.tanggal),
-        }),
-        ...(dto.debit !== undefined && {
-          debit: dto.debit,
-        }),
-        ...(dto.kredit !== undefined && {
-          kredit: dto.kredit,
-        }),
-        ...(dto.keterangan !== undefined && {
-          keterangan: dto.keterangan,
-        }),
-      },
-      include: {
-        outlet: true,
-        invoice: true,
-      },
+      if (existing.sumber !== SumberPiutang.MANUAL) {
+        throw new BadRequestException(
+          'Hanya catatan piutang manual yang dapat diubah',
+        );
+      }
+
+      if (existing.id_invoice !== preReadPiutang.id_invoice) {
+        throw new BadRequestException(
+          'Invoice sumber piutang berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+
+      const invoice = await tx.invoiceOutlet.findUnique({
+        where: { id_invoice: targetInvoiceId },
+      });
+
+      if (!invoice) {
+        throw new NotFoundException('Invoice tidak ditemukan');
+      }
+
+      if (invoice.id_rencana !== targetInvoicePre.id_rencana) {
+        throw new BadRequestException(
+          'Plan Invoice tujuan berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+
+      if (invoice.status !== 'KREDIT') {
+        throw new BadRequestException(
+          'Hanya invoice KREDIT yang dapat digunakan untuk membuat piutang',
+        );
+      }
+
+      if (dto.id_outlet !== undefined) {
+        const outlet = await tx.outlet.findUnique({
+          where: { id_outlet: dto.id_outlet },
+        });
+
+        if (!outlet) {
+          throw new NotFoundException('Outlet tidak ditemukan');
+        }
+      }
+
+      return tx.kartuPiutangOutlet.update({
+        where: { id_piutang: id },
+        data: {
+          ...(dto.id_outlet !== undefined && {
+            id_outlet: dto.id_outlet,
+          }),
+          ...(dto.id_invoice !== undefined && {
+            id_invoice: dto.id_invoice,
+          }),
+          ...(dto.tanggal !== undefined && {
+            tanggal: new Date(dto.tanggal),
+          }),
+          ...(dto.debit !== undefined && {
+            debit: dto.debit,
+          }),
+          ...(dto.kredit !== undefined && {
+            kredit: dto.kredit,
+          }),
+          ...(dto.keterangan !== undefined && {
+            keterangan: dto.keterangan,
+          }),
+        },
+        include: {
+          outlet: true,
+          invoice: true,
+        },
+      });
     });
   }
 
   async remove(id: number) {
-    const existing = await this.findOne(id);
-
-    if (existing.id_pembayaran !== null) {
-      throw new BadRequestException(
-        'Catatan piutang dari pembayaran harus dihapus melalui data pembayaran',
-      );
-    }
-
-    if (existing.id_retur !== null) {
-      throw new BadRequestException(
-        'Catatan piutang dari retur harus dihapus melalui data retur',
-      );
-    }
-
-    return this.prisma.kartuPiutangOutlet.delete({
+    const preReadPiutang = await this.prisma.kartuPiutangOutlet.findUnique({
       where: { id_piutang: id },
+      select: { id_invoice: true, sumber: true },
+    });
+
+    if (!preReadPiutang) {
+      throw new NotFoundException('Data kartu piutang outlet tidak ditemukan');
+    }
+
+    if (preReadPiutang.sumber !== SumberPiutang.MANUAL) {
+      throw new BadRequestException(
+        'Hanya catatan piutang manual yang dapat dihapus',
+      );
+    }
+
+    const invoicePre = preReadPiutang.id_invoice !== null
+      ? await this.prisma.invoiceOutlet.findUnique({
+          where: { id_invoice: preReadPiutang.id_invoice },
+          select: { id_invoice: true, id_rencana: true },
+        })
+      : null;
+
+    return this.prisma.$transaction(async (tx) => {
+      if (invoicePre?.id_rencana !== null && invoicePre?.id_rencana !== undefined) {
+        await lockPlanForUpdate(tx, invoicePre.id_rencana);
+      }
+
+      if (preReadPiutang.id_invoice !== null) {
+        await lockInvoiceForUpdate(tx, preReadPiutang.id_invoice);
+      }
+
+      await lockKartuPiutangForUpdate(tx, id);
+
+      const existing = await tx.kartuPiutangOutlet.findUnique({
+        where: { id_piutang: id },
+      });
+
+      if (!existing) {
+        throw new NotFoundException('Data kartu piutang outlet tidak ditemukan');
+      }
+
+      if (existing.sumber !== SumberPiutang.MANUAL) {
+        throw new BadRequestException(
+          'Hanya catatan piutang manual yang dapat dihapus',
+        );
+      }
+
+      if (existing.id_invoice !== preReadPiutang.id_invoice) {
+        throw new BadRequestException(
+          'Invoice sumber piutang berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+
+      return tx.kartuPiutangOutlet.delete({
+        where: { id_piutang: id },
+      });
     });
   }
 }

@@ -7,6 +7,7 @@ import { KasbonProdukService } from './kasbon_produk.service';
 
 describe('KasbonProdukController', () => {
   let controller: KasbonProdukController;
+  let kasbonProdukService: KasbonProdukService;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -19,6 +20,7 @@ describe('KasbonProdukController', () => {
     }).compile();
 
     controller = module.get<KasbonProdukController>(KasbonProdukController);
+    kasbonProdukService = module.get<KasbonProdukService>(KasbonProdukService);
   });
 
   it('should be defined', () => {
@@ -31,9 +33,20 @@ describe('KasbonProdukController', () => {
     ).toEqual(['kasbon-produk:write']);
   });
 
-  it('does not expose the legacy Kasbon Produk approval endpoint', () => {
+  it('requires kasbon-produk:approve for the approval endpoint', () => {
     expect(
-      Object.getOwnPropertyNames(KasbonProdukController.prototype),
-    ).not.toContain('approve');
+      Reflect.getMetadata(
+        PERMISSIONS_KEY,
+        KasbonProdukController.prototype.approve,
+      ),
+    ).toEqual(['kasbon-produk:approve']);
+  });
+
+  it('delegates approval to the Kasbon Produk service', async () => {
+    const approvedBon = { id_kasbon_produk: 1, status: 'DISETUJUI' };
+    jest.spyOn(kasbonProdukService, 'approve').mockResolvedValue(approvedBon as never);
+
+    await expect(controller.approve(1)).resolves.toEqual(approvedBon);
+    expect(kasbonProdukService.approve).toHaveBeenCalledWith(1);
   });
 });

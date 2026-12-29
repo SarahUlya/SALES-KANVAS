@@ -12,7 +12,25 @@ export const PLAN_STATUS = {
 } as const;
 
 const createPlanSchema = z.object({
-  id_karyawan: z.number().int().positive(),
+  anggota: z.array(
+    z.object({
+      id_karyawan: z.number().int().positive(),
+      role: z.string().trim().min(1),
+      is_primary: z.boolean().optional(),
+    }).strict(),
+  ).min(1).superRefine((anggota, ctx) => {
+    const seen = new Set<number>();
+    anggota.forEach((member, index) => {
+      if (seen.has(member.id_karyawan)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Karyawan ${member.id_karyawan} tidak boleh terdaftar lebih dari satu kali`,
+          path: [index, 'id_karyawan'],
+        });
+      }
+      seen.add(member.id_karyawan);
+    });
+  }),
   id_kendaraan: z.number().int().positive(),
   id_wilayah: z.number().int().positive(),
   tanggal: z.iso.date(), 

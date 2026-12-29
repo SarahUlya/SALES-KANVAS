@@ -14,7 +14,16 @@ export class ReportsService {
                 rencanaKanvas: {
                     is: {
                         ...(id_karyawan && {
-                            id_karyawan: Number(id_karyawan),
+                            OR: [
+                                { id_karyawan: Number(id_karyawan) },
+                                {
+                                    anggota: {
+                                        some: {
+                                            id_karyawan: Number(id_karyawan),
+                                        },
+                                    },
+                                },
+                            ],
                         }),
                         ...(tanggal_start || tanggal_end
                             ? {
@@ -111,7 +120,16 @@ export class ReportsService {
                 rencanaKanvas: {
                     is: {
                         ...(id_karyawan && {
-                            id_karyawan: Number(id_karyawan),
+                            OR: [
+                                { id_karyawan: Number(id_karyawan) },
+                                {
+                                    anggota: {
+                                        some: {
+                                            id_karyawan: Number(id_karyawan),
+                                        },
+                                    },
+                                },
+                            ],
                         }),
                         ...(tanggal_start || tanggal_end
                             ? {
@@ -132,6 +150,10 @@ export class ReportsService {
                 rencanaKanvas: {
                     include: {
                         karyawan: true,
+                        anggota: {
+                            where: { is_primary: true },
+                            include: { karyawan: true },
+                        },
                         wilayahKanvas: true,
                     },
                 },
@@ -146,22 +168,33 @@ export class ReportsService {
             },
         });
 
-        return settlements.map((settlement) => ({
-            id_settlement: settlement.id_settlement,
-            tanggal_kanvas: settlement.rencanaKanvas.tanggal,
-            sales: settlement.rencanaKanvas.karyawan.nama,
-            wilayah: settlement.rencanaKanvas.wilayahKanvas.nama_wilayah,
-            detail: settlement.detail.map((item) => ({
-                id_produk: item.id_produk,
-                nama_produk: item.produk.nama_produk,
-                qty_kasbon: item.qty_kasbon,
-                qty_terjual:
-                    item.qty_tunai + item.qty_kredit + item.qty_sample,
-                qty_sisa_teoritis: item.qty_sisa_teoritis,
-                qty_sisa_aktual: item.qty_sisa_aktual,
-                selisih: item.selisih,
-            })),
-        }));
+        return settlements.map((settlement) => {
+            const primaryMember = settlement.rencanaKanvas.anggota.find(
+                (anggota) => anggota.is_primary,
+            );
+            if (!primaryMember) {
+                throw new Error(
+                    `Plan ${settlement.rencanaKanvas.id_rencana} tidak memiliki anggota primary`,
+                );
+            }
+
+            return {
+                id_settlement: settlement.id_settlement,
+                tanggal_kanvas: settlement.rencanaKanvas.tanggal,
+                sales: primaryMember.karyawan.nama,
+                wilayah: settlement.rencanaKanvas.wilayahKanvas.nama_wilayah,
+                detail: settlement.detail.map((item) => ({
+                    id_produk: item.id_produk,
+                    nama_produk: item.produk.nama_produk,
+                    qty_kasbon: item.qty_kasbon,
+                    qty_terjual:
+                        item.qty_tunai + item.qty_kredit + item.qty_sample,
+                    qty_sisa_teoritis: item.qty_sisa_teoritis,
+                    qty_sisa_aktual: item.qty_sisa_aktual,
+                    selisih: item.selisih,
+                })),
+            };
+        });
     }
 
 }

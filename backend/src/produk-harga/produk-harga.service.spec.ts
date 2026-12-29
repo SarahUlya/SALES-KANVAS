@@ -1,120 +1,176 @@
-import { ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProdukHargaService } from './produk-harga.service';
 
 describe('ProdukHargaService', () => {
+  const activeTypes = [
+    { id_tipe_harga: 1, is_active: true },
+    { id_tipe_harga: 2, is_active: true },
+  ];
+  const tx = {
+    produk: {
+      findUnique: jest.fn(),
+    },
+    tipeHarga: {
+      findMany: jest.fn(),
+    },
+    produkHarga: {
+      findMany: jest.fn(),
+      createMany: jest.fn(),
+      upsert: jest.fn(),
+    },
+  };
   const prisma = {
+    $transaction: jest.fn(),
     produkHarga: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
-      findFirst: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
     },
   };
+  const fullPriceList = [
+    { id_tipe_harga: 1, harga: 100 },
+    { id_tipe_harga: 2, harga: 150 },
+  ];
   let service: ProdukHargaService;
 
   beforeEach(() => {
     jest.resetAllMocks();
+    tx.produk.findUnique.mockResolvedValue({ id_produk: 3 });
+    tx.tipeHarga.findMany.mockResolvedValue(activeTypes);
+    tx.produkHarga.findMany.mockResolvedValue([]);
+    tx.produkHarga.createMany.mockResolvedValue({ count: 2 });
+    tx.produkHarga.upsert.mockResolvedValue({});
+    prisma.$transaction.mockImplementation((callback) => callback(tx));
     service = new ProdukHargaService(prisma as unknown as PrismaService);
   });
 
-  it('rejects creating a duplicate product and price type pair', async () => {
-    prisma.produkHarga.findFirst.mockResolvedValue({ id_produk_harga: 7 });
+  it('creates prices for every active type without requiring inactive types', async () => {
+    const result = [
+      { id_produk_harga: 1, id_produk: 3, id_tipe_harga: 1, harga: 100 },
+      { id_produk_harga: 2, id_produk: 3, id_tipe_harga: 2, harga: 150 },
+    ];
+    tx.produkHarga.findMany.mockResolvedValue(result);
 
     await expect(
-      service.create({ id_produk: 2, id_tipe_harga: 3, harga: 100 }),
-    ).rejects.toThrow(ConflictException);
-
-    expect(prisma.produkHarga.create).not.toHaveBeenCalled();
-  });
-
-  it('rejects a duplicate update using the final pair from the current row and DTO', async () => {
-    prisma.produkHarga.findUnique.mockResolvedValue({
-      id_produk: 2,
-      id_tipe_harga: 3,
-    });
-    prisma.produkHarga.findFirst.mockResolvedValue({ id_produk_harga: 8 });
-
-    await expect(
-      service.update(7, { id_tipe_harga: 4 }),
-    ).rejects.toThrow(ConflictException);
-
-    expect(prisma.produkHarga.findFirst).toHaveBeenCalledWith({
-      where: {
-        id_produk: 2,
-        id_tipe_harga: 4,
-        id_produk_harga: { not: 7 },
-      },
-      select: { id_produk_harga: true },
-    });
-    expect(prisma.produkHarga.update).not.toHaveBeenCalled();
-  });
-
-  it('allows updating a price without changing its pair', async () => {
-    const result = { id_produk_harga: 7, id_produk: 2, id_tipe_harga: 3 };
-    prisma.produkHarga.findUnique.mockResolvedValue({
-      id_produk: 2,
-      id_tipe_harga: 3,
-    });
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.update.mockResolvedValue(result);
-
-    await expect(
-      service.update(7, { harga: 125 }),
+      service.create({ id_produk: 3, daftar_harga: fullPriceList }),
     ).resolves.toBe(result);
 
-    expect(prisma.produkHarga.findFirst).toHaveBeenCalledWith({
-      where: {
-        id_produk: 2,
-        id_tipe_harga: 3,
-        id_produk_harga: { not: 7 },
-      },
-      select: { id_produk_harga: true },
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.produkHarga.createMany).toHaveBeenCalledWith({
+      data: [
+        { id_produk: 3, id_tipe_harga: 1, harga: 100 },
+        { id_produk: 3, id_tipe_harga: 2, harga: 150 },
+      ],
     });
-    expect(prisma.produkHarga.update).toHaveBeenCalled();
-  });
-
-  it('allows updating to an unused product and price type pair', async () => {
-    const result = { id_produk_harga: 7, id_produk: 5, id_tipe_harga: 3 };
-    prisma.produkHarga.findUnique.mockResolvedValue({
-      id_produk: 2,
-      id_tipe_harga: 3,
-    });
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.update.mockResolvedValue(result);
-
-    await expect(
-      service.update(7, { id_produk: 5 }),
-    ).resolves.toBe(result);
-
-    expect(prisma.produkHarga.findFirst).toHaveBeenCalledWith({
-      where: {
-        id_produk: 5,
-        id_tipe_harga: 3,
-        id_produk_harga: { not: 7 },
-      },
-      select: { id_produk_harga: true },
-    });
-  });
-
-  it('creates a valid product and price type pair', async () => {
-    const dto = { id_produk: 2, id_tipe_harga: 4, harga: 150 };
-    const result = { id_produk_harga: 9, ...dto };
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.create.mockResolvedValue(result);
-
-    await expect(service.create(dto)).resolves.toBe(result);
-
-    expect(prisma.produkHarga.create).toHaveBeenCalledWith({
-      data: dto,
+    expect(tx.produkHarga.findMany).toHaveBeenCalledWith({
+      where: { id_produk: 3 },
       include: { produk: true, tipeHarga: true },
+      orderBy: { id_tipe_harga: 'asc' },
     });
   });
 
-  it('maps a composite-pair P2002 to a conflict response', async () => {
+  it('rejects create when an active type is omitted', async () => {
+    await expect(
+      service.create({
+        id_produk: 3,
+        daftar_harga: [{ id_tipe_harga: 1, harga: 100 }],
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(tx.produkHarga.createMany).not.toHaveBeenCalled();
+  });
+
+  it('creates prices for every active type and an optional inactive type', async () => {
+    tx.tipeHarga.findMany.mockResolvedValue([
+      ...activeTypes,
+      { id_tipe_harga: 9, is_active: false },
+    ]);
+    const result = [
+      { id_produk_harga: 1, id_produk: 3, id_tipe_harga: 1, harga: 100 },
+      { id_produk_harga: 2, id_produk: 3, id_tipe_harga: 2, harga: 150 },
+      { id_produk_harga: 3, id_produk: 3, id_tipe_harga: 9, harga: 200 },
+    ];
+    tx.produkHarga.findMany.mockResolvedValue(result);
+
+    await expect(
+      service.create({
+        id_produk: 3,
+        daftar_harga: [
+          ...fullPriceList,
+          { id_tipe_harga: 9, harga: 200 },
+        ],
+      }),
+    ).resolves.toBe(result);
+
+    expect(tx.produkHarga.createMany).toHaveBeenCalledWith({
+      data: [
+        { id_produk: 3, id_tipe_harga: 1, harga: 100 },
+        { id_produk: 3, id_tipe_harga: 2, harga: 150 },
+        { id_produk: 3, id_tipe_harga: 9, harga: 200 },
+      ],
+    });
+  });
+
+  it.each([0, -1])('rejects price %s', async (harga) => {
+    await expect(
+      service.create({
+        id_produk: 3,
+        daftar_harga: [
+          { id_tipe_harga: 1, harga },
+          fullPriceList[1],
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(tx.produkHarga.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects duplicate type IDs in one request', async () => {
+    await expect(
+      service.create({
+        id_produk: 3,
+        daftar_harga: [
+          { id_tipe_harga: 1, harga: 100 },
+          { id_tipe_harga: 1, harga: 125 },
+          { id_tipe_harga: 2, harga: 150 },
+        ],
+      }),
+    ).rejects.toThrow('dikirim lebih dari satu kali');
+
+    expect(tx.produkHarga.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing product', async () => {
+    tx.produk.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.create({ id_produk: 404, daftar_harga: fullPriceList }),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(tx.tipeHarga.findMany).not.toHaveBeenCalled();
+    expect(tx.produkHarga.createMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a missing price type', async () => {
+    await expect(
+      service.create({
+        id_produk: 3,
+        daftar_harga: [
+          { id_tipe_harga: 1, harga: 100 },
+          { id_tipe_harga: 404, harga: 150 },
+        ],
+      }),
+    ).rejects.toThrow(NotFoundException);
+
+    expect(tx.produkHarga.createMany).not.toHaveBeenCalled();
+  });
+
+  it('maps a preexisting product/type pair conflict', async () => {
     const conflict = new Prisma.PrismaClientKnownRequestError(
       'Unique constraint failed',
       {
@@ -123,59 +179,122 @@ describe('ProdukHargaService', () => {
         meta: { target: ['id_produk', 'id_tipe_harga'] },
       },
     );
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.create.mockRejectedValue(conflict);
+    tx.produkHarga.createMany.mockRejectedValue(conflict);
 
     await expect(
-      service.create({ id_produk: 2, id_tipe_harga: 4, harga: 150 }),
+      service.create({ id_produk: 3, daftar_harga: fullPriceList }),
     ).rejects.toThrow(ConflictException);
   });
 
-  it('maps a composite-pair P2002 during update to a conflict response', async () => {
-    const conflict = new Prisma.PrismaClientKnownRequestError(
-      'Unique constraint failed',
-      {
-        code: 'P2002',
-        clientVersion: 'test',
-        meta: { target: ['id_produk', 'id_tipe_harga'] },
+  it('updates all active prices atomically', async () => {
+    const result = [
+      { id_produk_harga: 1, id_produk: 3, id_tipe_harga: 1, harga: 120 },
+      { id_produk_harga: 2, id_produk: 3, id_tipe_harga: 2, harga: 170 },
+    ];
+    tx.produkHarga.findMany.mockResolvedValue(result);
+
+    await expect(
+      service.updateForProduct(3, { daftar_harga: [
+        { id_tipe_harga: 1, harga: 120 },
+        { id_tipe_harga: 2, harga: 170 },
+      ] }),
+    ).resolves.toBe(result);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.produkHarga.upsert).toHaveBeenCalledTimes(2);
+    expect(tx.produkHarga.upsert).toHaveBeenNthCalledWith(1, {
+      where: {
+        id_produk_id_tipe_harga: { id_produk: 3, id_tipe_harga: 1 },
       },
-    );
-    prisma.produkHarga.findUnique.mockResolvedValue({
-      id_produk: 2,
-      id_tipe_harga: 3,
+      create: { id_produk: 3, id_tipe_harga: 1, harga: 120 },
+      update: { harga: 120 },
     });
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.update.mockRejectedValue(conflict);
-
-    await expect(
-      service.update(7, { id_tipe_harga: 4 }),
-    ).rejects.toThrow(ConflictException);
-  });
-
-  it('rethrows unrelated P2002 errors', async () => {
-    const conflict = new Prisma.PrismaClientKnownRequestError(
-      'Unique constraint failed',
-      {
-        code: 'P2002',
-        clientVersion: 'test',
-        meta: { target: ['id_produk_harga'] },
+    expect(tx.produkHarga.upsert).toHaveBeenNthCalledWith(2, {
+      where: {
+        id_produk_id_tipe_harga: { id_produk: 3, id_tipe_harga: 2 },
       },
-    );
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.create.mockRejectedValue(conflict);
-
-    await expect(
-      service.create({ id_produk: 2, id_tipe_harga: 4, harga: 150 }),
-    ).rejects.toBe(conflict);
+      create: { id_produk: 3, id_tipe_harga: 2, harga: 170 },
+      update: { harga: 170 },
+    });
   });
 
-  it('rethrows other database errors', async () => {
-    const error = new Error('Database connection failed');
-    prisma.produkHarga.findFirst.mockResolvedValue(null);
-    prisma.produkHarga.create.mockRejectedValue(error);
+  it('preserves stored prices for inactive types during update', async () => {
+    const inactivePrice = {
+      id_produk_harga: 9,
+      id_produk: 3,
+      id_tipe_harga: 9,
+      harga: 80,
+      tipeHarga: { id_tipe_harga: 9, is_active: false },
+    };
+    const result = [
+      { id_produk_harga: 1, id_produk: 3, id_tipe_harga: 1, harga: 120 },
+      { id_produk_harga: 2, id_produk: 3, id_tipe_harga: 2, harga: 170 },
+      inactivePrice,
+    ];
+    tx.produkHarga.findMany.mockResolvedValue(result);
 
     await expect(
-      service.create({ id_produk: 2, id_tipe_harga: 4, harga: 150 }),
-    ).rejects.toBe(error);
+      service.updateForProduct(3, { daftar_harga: [
+        { id_tipe_harga: 1, harga: 120 },
+        { id_tipe_harga: 2, harga: 170 },
+      ] }),
+    ).resolves.toContain(inactivePrice);
+
+    expect(tx.produkHarga.upsert).toHaveBeenCalledTimes(2);
+    expect(tx.produkHarga.upsert).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id_produk_id_tipe_harga: { id_produk: 3, id_tipe_harga: 9 },
+        }),
+      }),
+    );
+  });
+
+  it('updates an optional inactive type price', async () => {
+    tx.tipeHarga.findMany.mockResolvedValue([
+      ...activeTypes,
+      { id_tipe_harga: 9, is_active: false },
+    ]);
+
+    await service.updateForProduct(3, {
+      daftar_harga: [
+        { id_tipe_harga: 1, harga: 120 },
+        { id_tipe_harga: 2, harga: 170 },
+        { id_tipe_harga: 9, harga: 90 },
+      ],
+    });
+
+    expect(tx.produkHarga.upsert).toHaveBeenCalledTimes(3);
+    expect(tx.produkHarga.upsert).toHaveBeenNthCalledWith(3, {
+      where: {
+        id_produk_id_tipe_harga: { id_produk: 3, id_tipe_harga: 9 },
+      },
+      create: { id_produk: 3, id_tipe_harga: 9, harga: 90 },
+      update: { harga: 90 },
+    });
+  });
+
+  it('aborts the aggregate update transaction when one item fails', async () => {
+    const failure = new Error('Second price write failed');
+    tx.tipeHarga.findMany.mockResolvedValue([
+      ...activeTypes,
+      { id_tipe_harga: 9, is_active: false },
+    ]);
+    tx.produkHarga.upsert
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(failure);
+
+    await expect(
+      service.updateForProduct(3, { daftar_harga: [
+        { id_tipe_harga: 1, harga: 120 },
+        { id_tipe_harga: 2, harga: 170 },
+        { id_tipe_harga: 9, harga: 90 },
+      ] }),
+    ).rejects.toBe(failure);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.produkHarga.upsert).toHaveBeenCalledTimes(3);
+    expect(tx.produkHarga.findMany).not.toHaveBeenCalled();
   });
 });

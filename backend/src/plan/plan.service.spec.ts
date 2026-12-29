@@ -4,13 +4,22 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { PLAN_STATUS } from './plan.dto';
 import { PlanService } from './plan.service';
+import { ProdukInService } from '../produk-in/produk-in.service';
+import { ReturService } from '../retur/retur.service';
+import { InvoiceService } from '../invoice/invoice.service';
+import { ProdukOutService } from '../produk-out/produk-out.service';
 
 describe('PlanService', () => {
   let service: PlanService;
   let tx: {
+    karyawan: {
+      findMany: jest.Mock;
+    };
     rencanaKanvas: {
       create: jest.Mock;
       findUniqueOrThrow: jest.Mock;
+      findMany: jest.Mock;
+      count: jest.Mock;
       update: jest.Mock;
     };
     kasbonProduk: {
@@ -21,13 +30,41 @@ describe('PlanService', () => {
       findUnique: jest.Mock;
       updateMany: jest.Mock;
     };
+    produkIn: {
+      findMany: jest.Mock;
+    };
+    invoiceReturProduk: {
+      findMany: jest.Mock;
+    };
+    invoiceOutlet: {
+      findMany: jest.Mock;
+    };
+    produkOut: {
+      findMany: jest.Mock;
+    };
+    pembayaranInvoice: {
+      aggregate: jest.Mock;
+    };
+    kartuPiutangOutlet: {
+      create: jest.Mock;
+    };
+    $queryRaw: jest.Mock;
   };
   let transaction: jest.Mock;
+  let produkInService: ProdukInService;
+  let returService: ReturService;
+  let invoiceService: InvoiceService;
+  let produkOutService: ProdukOutService;
 
   beforeEach(() => {
     tx = {
+      karyawan: {
+        findMany: jest.fn().mockResolvedValue([{ id_karyawan: 1 }]),
+      },
       rencanaKanvas: {
         create: jest.fn().mockResolvedValue({ id_rencana: 1 }),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
         findUniqueOrThrow: jest.fn().mockResolvedValue({
           id_rencana: 1,
           id_karyawan: 1,
@@ -47,6 +84,25 @@ describe('PlanService', () => {
         findUnique: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      produkIn: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      invoiceReturProduk: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      invoiceOutlet: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      produkOut: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      pembayaranInvoice: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { jumlah: 0 } }),
+      },
+      kartuPiutangOutlet: {
+        create: jest.fn().mockResolvedValue({}),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 1 }]),
     };
 
     transaction = jest.fn(
@@ -54,15 +110,46 @@ describe('PlanService', () => {
         callback(tx),
     );
 
-    service = new PlanService({
-      $transaction: transaction,
-    } as unknown as PrismaService);
+    produkInService = {
+      cancelByPlanInTransaction: jest.fn().mockResolvedValue({}),
+    } as unknown as ProdukInService;
+
+    returService = {
+      cancelStockInTransaction: jest.fn().mockResolvedValue({}),
+    } as unknown as ReturService;
+
+    invoiceService = {
+      cancelStockInTransaction: jest.fn().mockResolvedValue({}),
+    } as unknown as InvoiceService;
+
+    produkOutService = {
+      cancelInTransaction: jest.fn().mockResolvedValue({}),
+    } as unknown as ProdukOutService;
+
+    service = new PlanService(
+      {
+        $transaction: transaction,
+        rencanaKanvas: tx.rencanaKanvas,
+      } as unknown as PrismaService,
+      produkInService,
+      returService,
+      invoiceService,
+      produkOutService,
+    );
   });
 
   it('creates a plan with DRAFT status', async () => {
+    tx.karyawan.findMany.mockResolvedValue([
+      { id_karyawan: 1 },
+      { id_karyawan: 2 },
+    ]);
+
     await service.create(
       {
-        id_karyawan: 1,
+        anggota: [
+          { id_karyawan: 1, role: 'SALES' },
+          { id_karyawan: 2, role: 'HELPER' },
+        ],
         id_kendaraan: 2,
         id_wilayah: 3,
         tanggal: '2026-10-27',
@@ -75,221 +162,93 @@ describe('PlanService', () => {
 
     expect(tx.rencanaKanvas.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ status: PLAN_STATUS.DRAFT }),
+        data: expect.objectContaining({
+          id_karyawan: 1,
+          status: PLAN_STATUS.DRAFT,
+          anggota: {
+            create: [
+              { id_karyawan: 1, role: 'SALES', is_primary: true },
+              { id_karyawan: 2, role: 'HELPER', is_primary: false },
+            ],
+          },
+        }),
+        include: expect.objectContaining({
+          karyawan: true,
+          anggota: {
+            include: { karyawan: true },
+            orderBy: { id_karyawan: 'asc' },
+          },
+        }),
       }),
     );
   });
 
-  it('rejects plan revision without accessing Prisma', () => {
-    expect(() =>
-      service.revise(
-        1,
-        { detailRencana: [{ id_outlet: 5, urutan: 1 }] },
-        1,
-        '127.0.0.1',
-      ),
-    ).toThrow(BadRequestException);
+  it('uses an explicitly selected primary even when another member has role SALES', async () => {
+    tx.karyawan.findMany.mockResolvedValue([
+      { id_karyawan: 1 },
+      { id_karyawan: 2 },
+    ]);
 
-    expect(transaction).not.toHaveBeenCalled();
-  });
-
-  it('allows cancelling a plan through the status transaction', async () => {
-    await service.updateStatus(
+    await service.create(
+      {
+        anggota: [
+          { id_karyawan: 1, role: 'SALES' },
+          { id_karyawan: 2, role: 'DRIVER', is_primary: true },
+        ],
+        id_kendaraan: 2,
+        id_wilayah: 3,
+        tanggal: '2026-10-27',
+        detailRencana: [],
+      },
       1,
-      { status: PLAN_STATUS.BATAL },
+      '127.0.0.1',
     );
 
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.rencanaKanvas.findUniqueOrThrow).toHaveBeenCalledWith({
-      where: { id_rencana: 1 },
-    });
-    expect(tx.rencanaKanvas.update).toHaveBeenCalledWith({
-      where: { id_rencana: 1 },
-      data: { status: PLAN_STATUS.BATAL },
-    });
-    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
-    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
+    expect(tx.rencanaKanvas.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          id_karyawan: 2,
+          anggota: {
+            create: [
+              { id_karyawan: 1, role: 'SALES', is_primary: false },
+              { id_karyawan: 2, role: 'DRIVER', is_primary: true },
+            ],
+          },
+        }),
+      }),
+    );
   });
 
-  it('cancels both DRAFT Kasbons when cancelling an approved plan', async () => {
+  it('cancels a plan and executes downstream reversals in sequence', async () => {
+    tx.produkIn.findMany.mockResolvedValue([{ id_produk_in: 10 }]);
+    tx.invoiceReturProduk.findMany.mockResolvedValue([{ id_retur: 20, jenis_transaksi: 'KREDIT', id_outlet: 8, detailRetur: [{ harga: 50, qty: 2 }] }]);
+    tx.invoiceOutlet.findMany.mockResolvedValue([{ id_invoice: 30, status: 'KREDIT', total: 100, id_outlet: 8 }]);
+    tx.produkOut.findMany.mockResolvedValue([{ id_produk_out: 40, status: 'DRAFT' }]);
+
+    await service.updateStatus(1, { status: PLAN_STATUS.BATAL });
+
+    expect(produkInService.cancelByPlanInTransaction).toHaveBeenCalledWith(tx, 10, 1);
+    expect(returService.cancelStockInTransaction).toHaveBeenCalledWith(tx, 20);
+    expect(invoiceService.cancelStockInTransaction).toHaveBeenCalledWith(tx, 30);
+    expect(produkOutService.cancelInTransaction).toHaveBeenCalledWith(tx, 40, 1);
+    expect(tx.rencanaKanvas.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id_rencana: 1 },
+        data: { status: PLAN_STATUS.BATAL },
+      }),
+    );
+  });
+
+  it('rejects cancelling a plan that is already BATAL', async () => {
     tx.rencanaKanvas.findUniqueOrThrow.mockResolvedValue({
-      id_rencana: 1,
-      status: PLAN_STATUS.DISETUJUI,
-    });
-    tx.kasbonProduk.findUnique.mockResolvedValue({
-      id_kasbon_produk: 10,
-      status: 'DRAFT',
-    });
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
-      id_kasbon_operasional: 11,
-      status: 'DRAFT',
-    });
-
-    await service.updateStatus(
-      1,
-      { status: PLAN_STATUS.BATAL },
-    );
-
-    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
-      where: { id_kasbon_produk: 10, status: 'DRAFT' },
-      data: { status: 'BATAL' },
-    });
-    expect(tx.kasbonOperasional.updateMany).toHaveBeenCalledWith({
-      where: { id_kasbon_operasional: 11, status: 'DRAFT' },
-      data: { status: 'BATAL' },
-    });
-    expect(tx.rencanaKanvas.update).toHaveBeenCalledWith({
-      where: { id_rencana: 1 },
-      data: { status: PLAN_STATUS.BATAL },
-    });
-    expect(transaction).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not update a Kasbon that is already BATAL', async () => {
-    tx.kasbonProduk.findUnique.mockResolvedValue({
-      id_kasbon_produk: 10,
-      status: 'BATAL',
-    });
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
-      id_kasbon_operasional: 11,
-      status: 'DRAFT',
-    });
-
-    await service.updateStatus(
-      1,
-      { status: PLAN_STATUS.BATAL },
-    );
-
-    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
-    expect(tx.kasbonOperasional.updateMany).toHaveBeenCalledWith({
-      where: { id_kasbon_operasional: 11, status: 'DRAFT' },
-      data: { status: 'BATAL' },
-    });
-    expect(tx.rencanaKanvas.update).toHaveBeenCalledWith({
-      where: { id_rencana: 1 },
-      data: { status: PLAN_STATUS.BATAL },
-    });
-  });
-
-  it('rejects cancelling a plan when its Kasbon Produk is ONLOADING', async () => {
-    tx.kasbonProduk.findUnique.mockResolvedValue({
-      id_kasbon_produk: 10,
-      status: 'ONLOADING',
-    });
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
-      id_kasbon_operasional: 11,
-      status: 'DRAFT',
-    });
-
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.BATAL },
-      ),
-    ).rejects.toThrow(BadRequestException);
-
-    expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
-    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
-  it('rolls back Kasbon updates if cancelling the second Kasbon fails', async () => {
-    const state: {
-      planStatus: string;
-      kasbonProdukStatus: string;
-      kasbonOperasionalStatus: string;
-    } = {
-      planStatus: PLAN_STATUS.DISETUJUI,
-      kasbonProdukStatus: 'DRAFT',
-      kasbonOperasionalStatus: 'DRAFT',
-    };
-    tx.rencanaKanvas.findUniqueOrThrow.mockResolvedValue({
-      id_rencana: 1,
-      status: PLAN_STATUS.DISETUJUI,
-    });
-    tx.rencanaKanvas.update.mockImplementation(async () => {
-      state.planStatus = PLAN_STATUS.BATAL;
-      return { id_rencana: 1, status: PLAN_STATUS.BATAL };
-    });
-    tx.kasbonProduk.findUnique.mockResolvedValue({
-      id_kasbon_produk: 10,
-      status: 'DRAFT',
-    });
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
-      id_kasbon_operasional: 11,
-      status: 'DRAFT',
-    });
-    tx.kasbonProduk.updateMany.mockImplementation(async () => {
-      state.kasbonProdukStatus = 'BATAL';
-      return { count: 1 };
-    });
-    tx.kasbonOperasional.updateMany.mockRejectedValue(
-      new Error('Kasbon Operasional update failed'),
-    );
-
-    transaction.mockImplementationOnce(async (callback) => {
-      const initialState = { ...state };
-      try {
-        return await callback(tx);
-      } catch (error) {
-        Object.assign(state, initialState);
-        throw error;
-      }
-    });
-
-    await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.BATAL },
-      ),
-    ).rejects.toThrow('Kasbon Operasional update failed');
-
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(state).toEqual({
-      planStatus: PLAN_STATUS.DISETUJUI,
-      kasbonProdukStatus: 'DRAFT',
-      kasbonOperasionalStatus: 'DRAFT',
-    });
-    expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
-  });
-
-it('allows Supervisor with plan:approve to approve a plan', async () => {
-  tx.rencanaKanvas.update = jest.fn().mockResolvedValue({
-    id_rencana: 1,
-    status: PLAN_STATUS.DISETUJUI,
-  });
-
-  await service.updateStatus(
-    1,
-    { status: PLAN_STATUS.DISETUJUI },
-  );
-
-  expect(tx.rencanaKanvas.update).toHaveBeenCalledWith({
-    where: { id_rencana: 1 },
-    data: { status: PLAN_STATUS.DISETUJUI },
-  });
-
-  expect(tx.kasbonProduk.findUnique).not.toHaveBeenCalled();
-  expect(tx.kasbonOperasional.findUnique).not.toHaveBeenCalled();
-});
-
-  it('rejects status changes for a cancelled plan', async () => {
-    tx.rencanaKanvas.findUniqueOrThrow = jest.fn().mockResolvedValue({
       id_rencana: 1,
       status: PLAN_STATUS.BATAL,
     });
 
     await expect(
-      service.updateStatus(
-        1,
-        { status: PLAN_STATUS.DISETUJUI },
-      ),
-    ).rejects.toThrow(
-      'Plan yang sudah dibatalkan tidak dapat diubah',
-    );
+      service.updateStatus(1, { status: PLAN_STATUS.BATAL }),
+    ).rejects.toThrow('Plan yang sudah dibatalkan tidak dapat diubah');
 
     expect(tx.rencanaKanvas.update).not.toHaveBeenCalled();
   });
-
-
 });

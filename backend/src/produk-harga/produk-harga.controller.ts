@@ -1,4 +1,15 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseIntPipe,
+  Patch,
+  Post,
+  Put,
+  UseGuards,
+} from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RequirePermission } from '../common/decorators/require-permission.decorator';
 import { PermissionsGuard } from '../common/guards/permission.guard';
@@ -21,11 +32,11 @@ export class ProdukHargaController {
   constructor(private readonly produkHargaService: ProdukHargaService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Membuat Produk Harga Baru' })
-  @ApiResponse({ status: 201, description: 'Produk Harga berhasil dibuat' })
+  @ApiOperation({ summary: 'Membuat daftar harga untuk satu produk' })
+  @ApiResponse({ status: 201, description: 'Daftar harga produk berhasil dibuat' })
   @RequirePermission('produk-harga:write')
-  create(@Body() createProdukHargaDto: CreateProdukHargaDto) {
-    return this.produkHargaService.create(createProdukHargaDto);
+  create(@Body() dto: CreateProdukHargaDto) {
+    return this.produkHargaService.create(dto);
   }
 
   @Get()
@@ -45,21 +56,33 @@ export class ProdukHargaController {
     return this.produkHargaService.findOne(+id);
   }
 
-  @Patch(':id')
-  @ApiOperation({ summary: 'Memperbarui Produk Harga' })
-  @ApiParam({ name: 'id', type: Number, description: 'ID Produk Harga' })
-  @ApiResponse({ status: 200, description: 'Produk Harga berhasil diperbarui' })
+  @Put('produk/:id_produk')
+  @ApiOperation({ summary: 'Memperbarui daftar harga lengkap satu produk' })
+  @ApiParam({ name: 'id_produk', type: Number, description: 'ID Produk' })
+  @ApiResponse({ status: 200, description: 'Daftar harga produk berhasil diperbarui' })
   @RequirePermission('produk-harga:write')
-  update(@Param('id') id: string, @Body() updateProdukHargaDto: UpdateProdukHargaDto) {
-    return this.produkHargaService.update(+id, updateProdukHargaDto);
+  updateForProduct(
+    @Param('id_produk', ParseIntPipe) idProduk: number,
+    @Body() dto: UpdateProdukHargaDto,
+  ) {
+    return this.produkHargaService.updateForProduct(idProduk, dto);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: 'Pembaruan harga satuan tidak diizinkan' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Produk Harga lama' })
+  @ApiResponse({ status: 405, description: 'Gunakan endpoint daftar harga produk' })
+  @RequirePermission('produk-harga:write')
+  update(@Param('id', ParseIntPipe) id: number) {
+    return this.produkHargaService.rejectSingleRowUpdate(id);
   }
 
   @Delete(':id')
-  @ApiOperation({ summary: 'Menghapus Produk Harga' })
+  @ApiOperation({ summary: 'Penghapusan harga satuan tidak diizinkan' })
   @ApiParam({ name: 'id', type: Number, description: 'ID Produk Harga' })
-  @ApiResponse({ status: 200, description: 'Produk Harga berhasil dihapus' })
+  @ApiResponse({ status: 405, description: 'Gunakan endpoint daftar harga produk' })
   @RequirePermission('produk-harga:write')
-  remove(@Param('id') id: string) {
-    return this.produkHargaService.remove(+id);
+  remove(@Param('id', ParseIntPipe) id: number) {
+    return this.produkHargaService.remove(id);
   }
 }

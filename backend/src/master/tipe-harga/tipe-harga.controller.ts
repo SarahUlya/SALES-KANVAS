@@ -1,5 +1,6 @@
 
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -9,12 +10,14 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiOperation,
   ApiParam,
+  ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
@@ -27,6 +30,7 @@ import { AuthenticatedUser } from '../../common/interfaces/authenticated-user.in
 import { TipeHargaService } from './tipe-harga.service';
 import {
   CreateTipeHargaDto,
+  SetTipeHargaStatusDto,
   UpdateTipeHargaDto,
 } from './dto/create-tipe-harga.dto';
 
@@ -40,9 +44,21 @@ export class TipeHargaController {
   @Get()
   @ApiOperation({ summary: 'Mengambil daftar Tipe Harga' })
   @ApiResponse({ status: 200, description: 'Berhasil mengambil daftar Tipe Harga' })
+  @ApiQuery({
+    name: 'is_active',
+    required: false,
+    type: Boolean,
+    description: 'Filter berdasarkan status aktif',
+  })
   @RequirePermission('tipe-harga:read')
-  findAll() {
-    return this.tipeHargaService.findAll();
+  findAll(@Query('is_active') isActive?: string) {
+    if (isActive !== undefined && isActive !== 'true' && isActive !== 'false') {
+      throw new BadRequestException('is_active harus bernilai true atau false');
+    }
+
+    return this.tipeHargaService.findAll(
+      isActive === undefined ? undefined : isActive === 'true',
+    );
   }
 
   @Get(':id')
@@ -80,10 +96,23 @@ export class TipeHargaController {
     return this.tipeHargaService.update(id, dto, user.id_user, ip);
   }
 
-  @Delete(':id')
-  @ApiOperation({ summary: 'Menghapus Tipe Harga' })
+  @Patch(':id/status')
+  @ApiOperation({ summary: 'Mengaktifkan atau menonaktifkan Tipe Harga' })
   @ApiParam({ name: 'id', type: Number, description: 'ID Tipe Harga' })
-  @ApiResponse({ status: 200, description: 'Tipe Harga berhasil dihapus' })
+  @ApiResponse({ status: 200, description: 'Status Tipe Harga berhasil diperbarui' })
+  @ApiResponse({ status: 409, description: 'Tipe Harga masih digunakan oleh Outlet' })
+  @RequirePermission('tipe-harga:write')
+  setStatus(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SetTipeHargaStatusDto,
+  ) {
+    return this.tipeHargaService.setActive(id, dto.is_active);
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Penghapusan Tipe Harga tidak diizinkan' })
+  @ApiParam({ name: 'id', type: Number, description: 'ID Tipe Harga' })
+  @ApiResponse({ status: 405, description: 'Tipe Harga tidak dapat dihapus permanen' })
   @RequirePermission('tipe-harga:write')
   remove(@Param('id', ParseIntPipe) id: number) {
     return this.tipeHargaService.remove(id);

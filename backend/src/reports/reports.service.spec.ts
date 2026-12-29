@@ -37,7 +37,7 @@ describe('ReportsService', () => {
         expect(service).toBeDefined();
     });
 
-    it('should filter Summary Sale by Sales and date, excluding cancelled plans', async () => {
+    it('filters Summary Sale by legacy and member employee IDs and date', async () => {
         prisma.invoiceOutlet.findMany.mockResolvedValue([]);
 
         await service.getSummarySale({
@@ -51,7 +51,10 @@ describe('ReportsService', () => {
                 where: {
                     rencanaKanvas: {
                         is: {
-                            id_karyawan: 1,
+                            OR: [
+                                { id_karyawan: 1 },
+                                { anggota: { some: { id_karyawan: 1 } } },
+                            ],
                             tanggal: {
                                 gte: new Date('2026-10-01'),
                                 lte: new Date('2026-10-31'),
@@ -97,7 +100,17 @@ describe('ReportsService', () => {
                 id_settlement: 1,
                 rencanaKanvas: {
                     tanggal: new Date('2026-10-31'),
-                    karyawan: { nama: 'Ali' },
+                    karyawan: { nama: 'Legacy Plan Employee' },
+                    anggota: [
+                        {
+                            is_primary: false,
+                            karyawan: { nama: 'Anggota Lain' },
+                        },
+                        {
+                            is_primary: true,
+                            karyawan: { nama: 'Primary Sales' },
+                        },
+                    ],
                     wilayahKanvas: { nama_wilayah: 'Jepara' },
                 },
                 detail: [
@@ -117,6 +130,7 @@ describe('ReportsService', () => {
         ]);
 
         const result = await service.getSummaryRekonsiliasiRange({
+            id_karyawan: '2',
             tanggal_start: '2026-10-01',
             tanggal_end: '2026-10-31',
         });
@@ -126,6 +140,10 @@ describe('ReportsService', () => {
                 where: {
                     rencanaKanvas: {
                         is: {
+                            OR: [
+                                { id_karyawan: 2 },
+                                { anggota: { some: { id_karyawan: 2 } } },
+                            ],
                             tanggal: {
                                 gte: new Date('2026-10-01'),
                                 lte: new Date('2026-10-31'),
@@ -137,5 +155,6 @@ describe('ReportsService', () => {
         );
 
         expect(result[0].detail[0].qty_terjual).toBe(6);
+        expect(result[0].sales).toBe('Primary Sales');
     });
 });

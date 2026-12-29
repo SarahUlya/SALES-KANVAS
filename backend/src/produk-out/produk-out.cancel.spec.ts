@@ -15,6 +15,7 @@ import { ProdukOutService } from './produk-out.service';
 type CancellationTransaction = {
   rencanaKanvas: {
     findUnique: jest.Mock;
+    updateMany: jest.Mock;
   };
   produkOut: {
     findUnique: jest.Mock;
@@ -41,11 +42,13 @@ type CancellationTransaction = {
     findUnique: jest.Mock;
     updateMany: jest.Mock;
   };
+  $queryRaw: jest.Mock;
 };
 
 const makeProdukOut = (overrides = {}) => ({
   id_produk_out: 7,
   id_rencana: 4,
+  rencanaKanvas: { id_rencana: 4, status: 'KOMPLIT' },
   id_gudang: 3,
   status: 'DRAFT',
   source_type: null,
@@ -72,6 +75,7 @@ describe('ProdukOut cancellation', () => {
           id_rencana: 4,
           status: 'DISETUJUI',
         }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       produkOut: {
         findUnique: jest.fn().mockImplementation(async ({ where }) =>
@@ -82,6 +86,10 @@ describe('ProdukOut cancellation', () => {
         findUniqueOrThrow: jest.fn().mockImplementation(async () => ({
           ...produkOutRecord,
           status: 'BATAL',
+          rencanaKanvas: {
+            ...produkOutRecord.rencanaKanvas,
+            status: 'DISETUJUI',
+          },
         })),
       },
       stokGudang: {
@@ -105,11 +113,12 @@ describe('ProdukOut cancellation', () => {
         findUnique: jest.fn().mockResolvedValue({
           id_kasbon_produk: 9,
           id_rencana: 4,
-          status: 'DRAFT',
+          status: 'DISETUJUI',
           detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
         }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 4 }]),
     };
     rollback = jest.fn();
     transaction = jest.fn(
@@ -128,11 +137,15 @@ describe('ProdukOut cancellation', () => {
   });
 
   it('cancels a Produk Out without Kasbon and returns its stock', async () => {
-    await service.cancel(7);
+    const result = await service.cancel(7);
 
     expect(tx.produkOut.findUnique).toHaveBeenCalledWith({
       where: { id_produk_out: 7 },
-      include: { detailProdukOut: true, kasbonProduk: true },
+      include: {
+        detailProdukOut: true,
+        kasbonProduk: true,
+        rencanaKanvas: true,
+      },
     });
     expect(tx.produkOut.updateMany).toHaveBeenCalledWith({
       where: { id_produk_out: 7, status: 'DRAFT' },
@@ -143,7 +156,77 @@ describe('ProdukOut cancellation', () => {
       data: { stok: { increment: 2 } },
     });
     expect(tx.kasbonProduk.updateMany).not.toHaveBeenCalled();
+    expect(tx.rencanaKanvas.updateMany).toHaveBeenCalledWith({
+      where: { id_rencana: 4, status: 'KOMPLIT' },
+      data: { status: 'DISETUJUI' },
+    });
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.produkOut.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(tx.produkOut.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.produkOut.findUnique.mock.invocationCallOrder[1],
+    );
+    expect(result.rencanaKanvas.status).toBe('DISETUJUI');
     expect(transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects if the Produk Out source Plan changes after the lock pre-read', async () => {
+    tx.produkOut.findUnique
+      .mockResolvedValueOnce({ id_rencana: 4 })
+      .mockResolvedValueOnce({
+        ...produkOutRecord,
+        id_rencana: 5,
+      });
+
+    await expect(service.cancel(7)).rejects.toThrow(
+      'Plan sumber Produk Out berubah',
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.produkOut.updateMany).not.toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back all cancellation changes when the Plan is not KOMPLIT', async () => {
+    produkOutRecord = makeProdukOut({
+      source_type: 'SALES_KANVAS',
+      id_kasbon_produk: 9,
+      kasbonProduk: { id_kasbon_produk: 9, status: 'ONLOADING' },
+    });
+    tx.mutasiStokSales.findMany
+      .mockResolvedValueOnce([
+        {
+          id_mutasi_stok_sales: 501,
+          id_detail_out: 1,
+          id_rencana: 4,
+          id_batch: 21,
+          kondisi: 'NORMAL',
+          qty: 2,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+    tx.rencanaKanvas.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.cancel(7)).rejects.toThrow('Status Plan berubah');
+
+    expect(tx.produkOut.updateMany).toHaveBeenCalledWith({
+      where: { id_produk_out: 7, status: 'DRAFT' },
+      data: { status: 'BATAL' },
+    });
+    expect(tx.stokSales.updateMany).toHaveBeenCalled();
+    expect(tx.mutasiStokSales.create).toHaveBeenCalled();
+    expect(tx.stokGudang.updateMany).toHaveBeenCalled();
+    expect(tx.mutasiBatch.create).toHaveBeenCalled();
+    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_kasbon_produk: 9, status: 'ONLOADING' },
+      data: { status: 'BATAL' },
+    });
+    expect(rollback).toHaveBeenCalledTimes(1);
+    expect(tx.produkOut.findUniqueOrThrow).not.toHaveBeenCalled();
   });
 
   it('records the Produk Out reference on mutations from the general create path', async () => {
@@ -168,7 +251,7 @@ describe('ProdukOut cancellation', () => {
     });
   });
 
-  it('processes a DRAFT Kasbon without approval and records stock mutations', async () => {
+  it('processes an approved Kasbon and completes its Plan', async () => {
     tx.stokGudang.findMany.mockResolvedValue([
       { id_batch: 21, stok: 1, batch: { id_produk: 11 } },
       { id_batch: 22, stok: 3, batch: { id_produk: 11 } },
@@ -177,13 +260,14 @@ describe('ProdukOut cancellation', () => {
       id_produk_out: 7,
       id_rencana: 4,
       source_type: 'SALES_KANVAS',
+      rencanaKanvas: { id_rencana: 4, status: 'DISETUJUI' },
       detailProdukOut: [
         { id_detail_out: 101, id_batch: 21, qty: 1 },
         { id_detail_out: 102, id_batch: 22, qty: 1 },
       ],
     });
 
-    await service.createFromKasbon(9, 3);
+    const result = await service.createFromKasbon(9, 3);
 
     expect(tx.rencanaKanvas.findUnique).toHaveBeenCalledWith({
       where: { id_rencana: 4 },
@@ -196,6 +280,22 @@ describe('ProdukOut cancellation', () => {
           { id_batch: 'asc' },
         ],
       }),
+    );
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(tx.kasbonProduk.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[1],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.kasbonProduk.findUnique.mock.invocationCallOrder[1],
+    );
+    expect(tx.kasbonProduk.findUnique.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.rencanaKanvas.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(
+      tx.stokGudang.findMany.mock.invocationCallOrder[0],
     );
     expect(tx.produkOut.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -282,21 +382,83 @@ describe('ProdukOut cancellation', () => {
       }),
     });
     expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
-      where: { id_kasbon_produk: 9, status: 'DRAFT' },
+      where: { id_kasbon_produk: 9, status: 'DISETUJUI' },
       data: { status: 'ONLOADING' },
     });
+    expect(tx.rencanaKanvas.updateMany).toHaveBeenCalledWith({
+      where: { id_rencana: 4, status: 'DISETUJUI' },
+      data: { status: 'KOMPLIT' },
+    });
+    expect(tx.kasbonProduk.findUnique.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.$queryRaw.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.rencanaKanvas.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.produkOut.create.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.rencanaKanvas.updateMany.mock.invocationCallOrder[0],
+    );
+    expect(
+      tx.rencanaKanvas.updateMany.mock.invocationCallOrder[0],
+    ).toBeGreaterThan(tx.kasbonProduk.updateMany.mock.invocationCallOrder[0]);
+    expect(result.rencanaKanvas.status).toBe('KOMPLIT');
+    expect(result.kasbonProduk.status).toBe('ONLOADING');
   });
 
-  it('rejects a Kasbon with a legacy DISETUJUI status without processing it', async () => {
+  it('keeps Kasbon product order for allocation but mutates warehouse stock by batch ID', async () => {
     tx.kasbonProduk.findUnique.mockResolvedValue({
       id_kasbon_produk: 9,
       id_rencana: 4,
       status: 'DISETUJUI',
+      detailKasbonProduk: [
+        { id_produk: 12, qty: 1 },
+        { id_produk: 11, qty: 1 },
+      ],
+    });
+    tx.stokGudang.findMany.mockResolvedValue([
+      { id_batch: 21, stok: 2, batch: { id_produk: 11 } },
+      { id_batch: 42, stok: 2, batch: { id_produk: 12 } },
+    ]);
+
+    await service.createFromKasbon(9, 3);
+
+    expect(tx.produkOut.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          detailProdukOut: {
+            create: [
+              { id_produk: 12, id_batch: 42, qty: 1 },
+              { id_produk: 11, id_batch: 21, qty: 1 },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(
+      tx.stokGudang.updateMany.mock.calls.map(
+        ([args]) => args.where.id_batch,
+      ),
+    ).toEqual([21, 42]);
+    expect(
+      tx.mutasiBatch.create.mock.calls.map(
+        ([args]) => args.data.id_batch,
+      ),
+    ).toEqual([21, 42]);
+  });
+
+  it('rejects a DRAFT Kasbon without processing it', async () => {
+    tx.kasbonProduk.findUnique.mockResolvedValue({
+      id_kasbon_produk: 9,
+      id_rencana: 4,
+      status: 'DRAFT',
       detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
     });
 
     await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
-      'berstatus DRAFT',
+      'berstatus DISETUJUI',
     );
 
     expect(tx.rencanaKanvas.findUnique).not.toHaveBeenCalled();
@@ -306,7 +468,49 @@ describe('ProdukOut cancellation', () => {
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
   });
 
-  it('does not process a DRAFT Kasbon when its Plan is not approved', async () => {
+  it('rejects if the Kasbon Plan changes after pre-read and row lock', async () => {
+    tx.kasbonProduk.findUnique
+      .mockResolvedValueOnce({
+        id_kasbon_produk: 9,
+        id_rencana: 4,
+      })
+      .mockResolvedValueOnce({
+        id_kasbon_produk: 9,
+        id_rencana: 5,
+        status: 'DISETUJUI',
+        detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
+      });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'Plan Kasbon berubah',
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(tx.$queryRaw.mock.calls[0][1]).toBe(4);
+    expect(tx.rencanaKanvas.findUnique).not.toHaveBeenCalled();
+    expect(tx.stokGudang.findMany).not.toHaveBeenCalled();
+    expect(tx.produkOut.create).not.toHaveBeenCalled();
+  });
+
+  it('locks and rereads a Kasbon without a Plan before rejecting onloading', async () => {
+    tx.kasbonProduk.findUnique.mockResolvedValue({
+      id_kasbon_produk: 9,
+      id_rencana: null,
+      status: 'DISETUJUI',
+      detailKasbonProduk: [{ id_produk: 11, qty: 2 }],
+    });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'belum terhubung dengan Plan',
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.kasbonProduk.findUnique).toHaveBeenCalledTimes(2);
+    expect(tx.rencanaKanvas.findUnique).not.toHaveBeenCalled();
+    expect(tx.stokGudang.findMany).not.toHaveBeenCalled();
+  });
+
+  it('does not process an approved Kasbon when its Plan is not approved', async () => {
     tx.rencanaKanvas.findUnique.mockResolvedValue({
       id_rencana: 4,
       status: 'DRAFT',
@@ -320,6 +524,50 @@ describe('ProdukOut cancellation', () => {
     expect(tx.produkOut.create).not.toHaveBeenCalled();
     expect(tx.stokGudang.updateMany).not.toHaveBeenCalled();
     expect(tx.mutasiBatch.create).not.toHaveBeenCalled();
+  });
+
+  it('rolls back stock and Kasbon changes if completing the Plan fails', async () => {
+    tx.stokGudang.findMany.mockResolvedValue([
+      { id_batch: 21, stok: 5, batch: { id_produk: 11 } },
+    ]);
+    tx.produkOut.create.mockResolvedValue({
+      id_produk_out: 7,
+      id_rencana: 4,
+      source_type: 'SALES_KANVAS',
+      rencanaKanvas: { id_rencana: 4, status: 'DISETUJUI' },
+      detailProdukOut: [
+        { id_detail_out: 101, id_batch: 21, qty: 2 },
+      ],
+    });
+    tx.rencanaKanvas.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'Status Plan berubah',
+    );
+
+    expect(tx.stokGudang.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id_batch: 21, id_gudang: 3, stok: { gte: 2 } },
+        data: { stok: { decrement: 2 } },
+      }),
+    );
+    expect(tx.stokSales.upsert).toHaveBeenCalled();
+    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_kasbon_produk: 9, status: 'DISETUJUI' },
+      data: { status: 'ONLOADING' },
+    });
+    expect(rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not complete the Plan if the Kasbon status changes concurrently', async () => {
+    tx.kasbonProduk.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(service.createFromKasbon(9, 3)).rejects.toThrow(
+      'Status Kasbon berubah',
+    );
+
+    expect(tx.rencanaKanvas.updateMany).not.toHaveBeenCalled();
+    expect(rollback).toHaveBeenCalledTimes(1);
   });
 
   it('cancels the Kasbon linked to a Produk Out', async () => {
@@ -339,8 +587,8 @@ describe('ProdukOut cancellation', () => {
   it('returns stock and records an inbound mutation for every source batch', async () => {
     produkOutRecord = makeProdukOut({
       detailProdukOut: [
-        { id_detail_out: 1, id_produk: 11, id_batch: 21, qty: 2 },
         { id_detail_out: 2, id_produk: 11, id_batch: 22, qty: 5 },
+        { id_detail_out: 1, id_produk: 11, id_batch: 21, qty: 2 },
       ],
     });
 
@@ -376,7 +624,11 @@ describe('ProdukOut cancellation', () => {
   });
 
   it('reverses Sales stock by the original inbound mutation and avoids detail source FKs', async () => {
-    produkOutRecord = makeProdukOut({ source_type: 'SALES_KANVAS' });
+    produkOutRecord = makeProdukOut({
+      source_type: 'SALES_KANVAS',
+      id_kasbon_produk: 9,
+      kasbonProduk: { id_kasbon_produk: 9, status: 'ONLOADING' },
+    });
     tx.mutasiStokSales.findMany
       .mockResolvedValueOnce([
         {
@@ -407,6 +659,14 @@ describe('ProdukOut cancellation', () => {
         idempotency_key: 'produk-out-cancel:501',
         keterangan: 'Pembatalan Produk Out #7',
       },
+    });
+    expect(tx.kasbonProduk.updateMany).toHaveBeenCalledWith({
+      where: { id_kasbon_produk: 9, status: 'ONLOADING' },
+      data: { status: 'BATAL' },
+    });
+    expect(tx.rencanaKanvas.updateMany).toHaveBeenCalledWith({
+      where: { id_rencana: 4, status: 'KOMPLIT' },
+      data: { status: 'DISETUJUI' },
     });
   });
 

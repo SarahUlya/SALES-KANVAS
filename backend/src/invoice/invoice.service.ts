@@ -11,6 +11,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { FindAllInvoiceDto } from './dto/find-all-invoice.dto';
 import { createPembayaranInvoice } from '../pembayaran-invoice/pembayaran-invoice.helper';
+import { PLAN_STATUS } from '../plan/plan.dto';
+import { lockPlanForUpdate } from '../plan/plan-lock.helper';
 
 type InvoiceFingerprintSource = {
   id_outlet: number;
@@ -35,14 +37,20 @@ export class InvoiceService {
 
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await lockPlanForUpdate(tx, dto.id_rencana);
+
         const [plan, outlet, batches] = await Promise.all([
           tx.rencanaKanvas.findUnique({
             where: { id_rencana: dto.id_rencana },
-            select: { id_rencana: true },
+            select: { id_rencana: true, status: true },
           }),
           tx.outlet.findUnique({
             where: { id_outlet: dto.id_outlet },
-            select: { id_outlet: true, id_tipe_harga: true },
+            select: {
+              id_outlet: true,
+              id_tipe_harga: true,
+              tipeHarga: { select: { is_active: true } },
+            },
           }),
           tx.batchProduk.findMany({
             where: {
@@ -62,6 +70,12 @@ export class InvoiceService {
           throw new NotFoundException('Plan tidak ditemukan');
         }
 
+        if (plan.status !== PLAN_STATUS.KOMPLIT) {
+          throw new BadRequestException(
+            'Invoice baru hanya dapat dibuat untuk Plan berstatus KOMPLIT',
+          );
+        }
+
         if (!outlet) {
           throw new NotFoundException('Outlet tidak ditemukan');
         }
@@ -69,6 +83,12 @@ export class InvoiceService {
         if (outlet.id_tipe_harga === null) {
           throw new BadRequestException(
             `Outlet ${outlet.id_outlet} belum memiliki tipe harga`,
+          );
+        }
+
+        if (outlet.tipeHarga?.is_active !== true) {
+          throw new BadRequestException(
+            `Tipe Harga ${outlet.id_tipe_harga} pada Outlet ${outlet.id_outlet} tidak aktif; Invoice baru tidak dapat dibuat`,
           );
         }
 
@@ -205,6 +225,7 @@ export class InvoiceService {
               tanggal: invoice.tanggal,
               debit: invoice.total,
               kredit: 0,
+              sumber: 'INVOICE_AWAL',
               keterangan: `Piutang dari Invoice Outlet #${invoice.id_invoice}`,
             },
           });
@@ -364,6 +385,108 @@ export class InvoiceService {
     }
 
     return invoice;
+  }
+
+  async cancelStockInTransaction(
+    tx: Prisma.TransactionClient,
+    invoiceId: number,
+  ): Promise<void> {
+    const invoice = await tx.invoiceOutlet.findUnique({
+      where: { id_invoice: invoiceId },
+      include: {
+        detailInvoice: true,
+      },
+    });
+
+    if (!invoice) {
+      throw new NotFoundException('Invoice tidak ditemukan');
+    }
+
+    for (const detail of invoice.detailInvoice) {
+      const sourceMutations = await tx.mutasiStokSales.findMany({
+        where: {
+          id_detail_invoice: detail.id_detail_invoice,
+          kondisi: 'NORMAL',
+          jenis: 'KELUAR',
+          reversal_of_id: null,
+        },
+        select: {
+          id_mutasi_stok_sales: true,
+          id_rencana: true,
+          id_batch: true,
+          kondisi: true,
+          qty: true,
+        },
+      });
+
+      if (sourceMutations.length === 0) {
+        throw new BadRequestException(
+          `Mutasi keluar Stok Sales untuk detail Invoice #${detail.id_detail_invoice} tidak ditemukan`,
+        );
+      }
+
+      if (sourceMutations.length > 1) {
+        throw new BadRequestException(
+          `Detail Invoice #${detail.id_detail_invoice} memiliki mutasi keluar Stok Sales yang ganda`,
+        );
+      }
+
+      const sourceMutation = sourceMutations[0];
+
+      if (
+        sourceMutation.id_rencana !== invoice.id_rencana ||
+        sourceMutation.id_batch !== detail.id_batch ||
+        sourceMutation.qty !== detail.qty
+      ) {
+        throw new BadRequestException(
+          `Mutasi keluar Stok Sales tidak cocok dengan detail Invoice #${detail.id_detail_invoice}`,
+        );
+      }
+
+      const existingReversal = await tx.mutasiStokSales.findFirst({
+        where: {
+          reversal_of_id: sourceMutation.id_mutasi_stok_sales,
+        },
+        select: { id_mutasi_stok_sales: true },
+      });
+
+      if (existingReversal) {
+        throw new BadRequestException(
+          `Mutasi Invoice #${invoice.id_invoice} sudah memiliki pembatalan Stok Sales`,
+        );
+      }
+
+      const stockUpdate = await tx.stokSales.updateMany({
+        where: {
+          id_rencana: invoice.id_rencana,
+          id_batch: detail.id_batch,
+          kondisi: 'NORMAL',
+        },
+        data: {
+          stok: { increment: detail.qty },
+        },
+      });
+
+      if (stockUpdate.count !== 1) {
+        throw new BadRequestException(
+          `Stok Sales untuk Plan ${invoice.id_rencana} batch ${detail.id_batch} tidak cukup untuk memulihkan stok Invoice`,
+        );
+      }
+
+      await tx.mutasiStokSales.create({
+        data: {
+          id_rencana: invoice.id_rencana,
+          id_batch: detail.id_batch,
+          kondisi: 'NORMAL',
+          jenis: 'MASUK',
+          qty: detail.qty,
+          id_detail_invoice: detail.id_detail_invoice,
+          reversal_of_id: sourceMutation.id_mutasi_stok_sales,
+          idempotency_key: `invoice-cancel:${sourceMutation.id_mutasi_stok_sales}`,
+          keterangan: `Pembatalan Invoice Outlet #${invoice.id_invoice}`,
+        },
+      });
+    }
   }
 
 }

@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { Prisma, SourceTypeProdukOut } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { lockPlanForUpdate } from '../plan/plan-lock.helper';
+import { sortByStokGudangKey } from '../common/stok-gudang-order.util';
 import { PLAN_STATUS } from '../plan/plan.dto';
 import {
   CreateProdukOutDto,
@@ -79,6 +81,8 @@ export class ProdukOutService {
 
   async create(dto: CreateProdukOutDto, _userId: number, _ip: string) {
     return this.prisma.$transaction(async (tx) => {
+      await lockPlanForUpdate(tx, dto.id_rencana);
+
       const plan = await tx.rencanaKanvas.findUnique({
         where: { id_rencana: dto.id_rencana },
         select: { id_rencana: true, status: true },
@@ -193,7 +197,12 @@ export class ProdukOutService {
         },
       });
 
-      for (const item of allocatedDetails) {
+      for (const item of sortByStokGudangKey(
+        allocatedDetails.map((detail) => ({
+          ...detail,
+          id_gudang: dto.id_gudang,
+        })),
+      )) {
         const result = await tx.stokGudang.updateMany({
           where: {
             id_batch: item.id_batch,
@@ -233,6 +242,31 @@ export class ProdukOutService {
 
   async createFromKasbon(idKasbon: number, idGudang: number) {
     return this.prisma.$transaction(async (tx) => {
+      const source = await tx.kasbonProduk.findUnique({
+        where: { id_kasbon_produk: idKasbon },
+        select: { id_rencana: true },
+      });
+
+      if (!source) {
+        throw new NotFoundException('Kasbon Produk tidak ditemukan');
+      }
+
+      if (source.id_rencana !== null) {
+        await lockPlanForUpdate(tx, source.id_rencana);
+      }
+
+      const lockedKasbon = await tx.$queryRaw<
+        Array<{ id_kasbon_produk: number }>
+      >`
+        SELECT "id_kasbon_produk"
+        FROM "kasbon_produk"
+        WHERE "id_kasbon_produk" = ${idKasbon}
+        FOR UPDATE
+      `;
+      if (lockedKasbon.length === 0) {
+        throw new NotFoundException('Kasbon Produk tidak ditemukan');
+      }
+
       const bon = await tx.kasbonProduk.findUnique({
         where: { id_kasbon_produk: idKasbon },
         include: {
@@ -244,9 +278,15 @@ export class ProdukOutService {
         throw new NotFoundException('Kasbon Produk tidak ditemukan');
       }
 
-      if (bon.status !== 'DRAFT') {
+      if (bon.id_rencana !== source.id_rencana) {
         throw new BadRequestException(
-          'Hanya Kasbon Produk berstatus DRAFT yang dapat diproses',
+          'Plan Kasbon berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+
+      if (bon.status !== 'DISETUJUI') {
+        throw new BadRequestException(
+          'Hanya Kasbon Produk berstatus DISETUJUI yang dapat diproses',
         );
       }
 
@@ -391,7 +431,12 @@ export class ProdukOutService {
         },
       });
 
-      for (const item of allocatedDetails) {
+      for (const item of sortByStokGudangKey(
+        allocatedDetails.map((detail) => ({
+          ...detail,
+          id_gudang: idGudang,
+        })),
+      )) {
         const result = await tx.stokGudang.updateMany({
           where: {
             id_batch: item.id_batch,
@@ -423,10 +468,12 @@ export class ProdukOutService {
         });
       }
 
+      await this.addStokSalesForProdukOut(tx, produkOut);
+
       const updatedBon = await tx.kasbonProduk.updateMany({
         where: {
           id_kasbon_produk: idKasbon,
-          status: 'DRAFT',
+          status: 'DISETUJUI',
         },
         data: {
           status: 'ONLOADING',
@@ -439,10 +486,28 @@ export class ProdukOutService {
         );
       }
 
-      await this.addStokSalesForProdukOut(tx, produkOut);
+      const updatedPlan = await tx.rencanaKanvas.updateMany({
+        where: {
+          id_rencana: bon.id_rencana,
+          status: PLAN_STATUS.DISETUJUI,
+        },
+        data: {
+          status: PLAN_STATUS.KOMPLIT,
+        },
+      });
+
+      if (updatedPlan.count !== 1) {
+        throw new BadRequestException(
+          'Status Plan berubah. Muat ulang data dan coba lagi.',
+        );
+      }
 
       return {
         ...produkOut,
+        rencanaKanvas: {
+          ...produkOut.rencanaKanvas,
+          status: PLAN_STATUS.KOMPLIT,
+        },
         kasbonProduk: {
           ...bon,
           status: 'ONLOADING',
@@ -453,201 +518,30 @@ export class ProdukOutService {
 
   async cancel(id: number) {
     return this.prisma.$transaction(async (tx) => {
-      const produkOut = await tx.produkOut.findUnique({
+      const source = await tx.produkOut.findUnique({
         where: { id_produk_out: id },
-        include: {
-          detailProdukOut: true,
-          kasbonProduk: true,
-        },
+        select: { id_rencana: true },
       });
 
-      if (!produkOut) {
+      if (!source) {
         throw new NotFoundException('Produk Out tidak ditemukan');
       }
 
-      if (produkOut.status !== 'DRAFT') {
-        throw new BadRequestException(
-          'Hanya Produk Out berstatus DRAFT yang dapat dibatalkan',
-        );
-      }
+      await lockPlanForUpdate(tx, source.id_rencana);
+      await this.cancelInTransaction(tx, id, source.id_rencana);
 
-      const cancellation = await tx.produkOut.updateMany({
+      const planUpdate = await tx.rencanaKanvas.updateMany({
         where: {
-          id_produk_out: id,
-          status: 'DRAFT',
+          id_rencana: source.id_rencana,
+          status: PLAN_STATUS.KOMPLIT,
         },
-        data: { status: 'BATAL' },
+        data: { status: PLAN_STATUS.DISETUJUI },
       });
 
-      if (cancellation.count !== 1) {
+      if (planUpdate.count !== 1) {
         throw new BadRequestException(
-          'Produk Out sudah berubah status. Muat ulang data dan coba lagi.',
+          'Status Plan berubah. Muat ulang data dan coba lagi.',
         );
-      }
-
-      if (produkOut.source_type === 'SALES_KANVAS') {
-        const detailIds = produkOut.detailProdukOut.map(
-          ({ id_detail_out }) => id_detail_out,
-        );
-        const incomingMutations = await tx.mutasiStokSales.findMany({
-          where: {
-            id_detail_out: { in: detailIds },
-            kondisi: 'NORMAL',
-            jenis: 'MASUK',
-            reversal_of_id: null,
-          },
-          select: {
-            id_mutasi_stok_sales: true,
-            id_detail_out: true,
-            id_rencana: true,
-            id_batch: true,
-            kondisi: true,
-            qty: true,
-          },
-        });
-
-        const incomingDetailIds = new Set(
-          incomingMutations.map(({ id_detail_out }) => id_detail_out),
-        );
-        if (detailIds.some((detailId) => !incomingDetailIds.has(detailId))) {
-          throw new BadRequestException(
-            'Mutasi masuk Stok Sales untuk detail Produk Out tidak lengkap',
-          );
-        }
-
-        const detailById = new Map(
-          produkOut.detailProdukOut.map((detail) => [
-            detail.id_detail_out,
-            detail,
-          ]),
-        );
-        const mutationCountByDetail = new Map<number, number>();
-        for (const mutation of incomingMutations) {
-          if (mutation.id_detail_out === null) {
-            throw new BadRequestException(
-              'Mutasi masuk Stok Sales tidak memiliki sumber detail Produk Out',
-            );
-          }
-
-          const detail = detailById.get(mutation.id_detail_out);
-          if (
-            !detail ||
-            mutation.id_rencana !== produkOut.id_rencana ||
-            mutation.id_batch !== detail.id_batch ||
-            mutation.kondisi !== 'NORMAL' ||
-            mutation.qty !== detail.qty
-          ) {
-            throw new BadRequestException(
-              'Mutasi masuk Stok Sales tidak cocok dengan detail Produk Out',
-            );
-          }
-
-          mutationCountByDetail.set(
-            detail.id_detail_out,
-            (mutationCountByDetail.get(detail.id_detail_out) ?? 0) + 1,
-          );
-        }
-        if ([...mutationCountByDetail.values()].some((count) => count !== 1)) {
-          throw new BadRequestException(
-            'Detail Produk Out memiliki mutasi masuk Stok Sales yang ganda',
-          );
-        }
-
-        const existingReversals = await tx.mutasiStokSales.findMany({
-          where: {
-            reversal_of_id: {
-              in: incomingMutations.map(
-                ({ id_mutasi_stok_sales }) => id_mutasi_stok_sales,
-              ),
-            },
-          },
-          select: { reversal_of_id: true },
-        });
-        if (existingReversals.length > 0) {
-          throw new BadRequestException(
-            'Mutasi Produk Out sudah memiliki pembatalan Stok Sales',
-          );
-        }
-
-        for (const mutation of incomingMutations) {
-          const stockUpdate = await tx.stokSales.updateMany({
-            where: {
-              id_rencana: mutation.id_rencana,
-              id_batch: mutation.id_batch,
-              kondisi: 'NORMAL',
-              stok: { gte: mutation.qty },
-            },
-            data: {
-              stok: { decrement: mutation.qty },
-            },
-          });
-
-          if (stockUpdate.count !== 1) {
-            throw new BadRequestException(
-              `Stok Sales untuk Plan ${mutation.id_rencana} batch ${mutation.id_batch} tidak cukup untuk membatalkan Produk Out`,
-            );
-          }
-
-          await tx.mutasiStokSales.create({
-            data: {
-              id_rencana: mutation.id_rencana,
-              id_batch: mutation.id_batch,
-              kondisi: 'NORMAL',
-              jenis: 'KELUAR',
-              qty: mutation.qty,
-              reversal_of_id: mutation.id_mutasi_stok_sales,
-              idempotency_key: `produk-out-cancel:${mutation.id_mutasi_stok_sales}`,
-              keterangan: `Pembatalan Produk Out #${produkOut.id_produk_out}`,
-            },
-          });
-        }
-      }
-
-      for (const detail of produkOut.detailProdukOut) {
-        const stockUpdate = await tx.stokGudang.updateMany({
-          where: {
-            id_batch: detail.id_batch,
-            id_gudang: produkOut.id_gudang,
-          },
-          data: {
-            stok: { increment: detail.qty },
-          },
-        });
-
-        if (stockUpdate.count !== 1) {
-          throw new BadRequestException(
-            `Stok gudang untuk batch ${detail.id_batch} tidak ditemukan`,
-          );
-        }
-
-        await tx.mutasiBatch.create({
-          data: {
-            id_produk: detail.id_produk,
-            id_gudang: produkOut.id_gudang,
-            id_batch: detail.id_batch,
-            id_produk_out: produkOut.id_produk_out,
-            tanggal: getJakartaCalendarDate(),
-            stok_masuk: detail.qty,
-            stok_keluar: 0,
-            keterangan: `Pembatalan Produk Out #${produkOut.id_produk_out}`,
-          },
-        });
-      }
-
-      if (produkOut.id_kasbon_produk !== null) {
-        const kasbonUpdate = await tx.kasbonProduk.updateMany({
-          where: {
-            id_kasbon_produk: produkOut.id_kasbon_produk,
-            status: 'ONLOADING',
-          },
-          data: { status: 'BATAL' },
-        });
-
-        if (kasbonUpdate.count !== 1) {
-          throw new BadRequestException(
-            'Status Kasbon Produk berubah. Muat ulang data dan coba lagi.',
-          );
-        }
       }
 
       return tx.produkOut.findUniqueOrThrow({
@@ -655,9 +549,226 @@ export class ProdukOutService {
         include: {
           detailProdukOut: true,
           kasbonProduk: true,
+          rencanaKanvas: true,
         },
       });
     });
+  }
+
+  async cancelInTransaction(
+    tx: Prisma.TransactionClient,
+    id: number,
+    expectedPlanId: number,
+  ): Promise<void> {
+    const produkOut = await tx.produkOut.findUnique({
+      where: { id_produk_out: id },
+      include: {
+        detailProdukOut: true,
+        kasbonProduk: true,
+        rencanaKanvas: true,
+      },
+    });
+
+    if (!produkOut) {
+      throw new NotFoundException('Produk Out tidak ditemukan');
+    }
+
+    if (produkOut.id_rencana !== expectedPlanId) {
+      throw new BadRequestException(
+        'Plan sumber Produk Out berubah. Muat ulang data dan coba lagi.',
+      );
+    }
+
+    if (produkOut.status !== 'DRAFT') {
+      throw new BadRequestException(
+        'Hanya Produk Out berstatus DRAFT yang dapat dibatalkan',
+      );
+    }
+
+    const cancellation = await tx.produkOut.updateMany({
+      where: {
+        id_produk_out: id,
+        status: 'DRAFT',
+      },
+      data: { status: 'BATAL' },
+    });
+
+    if (cancellation.count !== 1) {
+      throw new BadRequestException(
+        'Produk Out sudah berubah status. Muat ulang data dan coba lagi.',
+      );
+    }
+
+    if (produkOut.source_type === 'SALES_KANVAS') {
+      const detailIds = produkOut.detailProdukOut.map(
+        ({ id_detail_out }) => id_detail_out,
+      );
+      const incomingMutations = await tx.mutasiStokSales.findMany({
+        where: {
+          id_detail_out: { in: detailIds },
+          kondisi: 'NORMAL',
+          jenis: 'MASUK',
+          reversal_of_id: null,
+        },
+        select: {
+          id_mutasi_stok_sales: true,
+          id_detail_out: true,
+          id_rencana: true,
+          id_batch: true,
+          kondisi: true,
+          qty: true,
+        },
+      });
+
+      const incomingDetailIds = new Set(
+        incomingMutations.map(({ id_detail_out }) => id_detail_out),
+      );
+      if (detailIds.some((detailId) => !incomingDetailIds.has(detailId))) {
+        throw new BadRequestException(
+          'Mutasi masuk Stok Sales untuk detail Produk Out tidak lengkap',
+        );
+      }
+
+      const detailById = new Map(
+        produkOut.detailProdukOut.map((detail) => [
+          detail.id_detail_out,
+          detail,
+        ]),
+      );
+      const mutationCountByDetail = new Map<number, number>();
+      for (const mutation of incomingMutations) {
+        if (mutation.id_detail_out === null) {
+          throw new BadRequestException(
+            'Mutasi masuk Stok Sales tidak memiliki sumber detail Produk Out',
+          );
+        }
+
+        const detail = detailById.get(mutation.id_detail_out);
+        if (
+          !detail ||
+          mutation.id_rencana !== produkOut.id_rencana ||
+          mutation.id_batch !== detail.id_batch ||
+          mutation.kondisi !== 'NORMAL' ||
+          mutation.qty !== detail.qty
+        ) {
+          throw new BadRequestException(
+            'Mutasi masuk Stok Sales tidak cocok dengan detail Produk Out',
+          );
+        }
+
+        mutationCountByDetail.set(
+          detail.id_detail_out,
+          (mutationCountByDetail.get(detail.id_detail_out) ?? 0) + 1,
+        );
+      }
+      if ([...mutationCountByDetail.values()].some((count) => count !== 1)) {
+        throw new BadRequestException(
+          'Detail Produk Out memiliki mutasi masuk Stok Sales yang ganda',
+        );
+      }
+
+      const existingReversals = await tx.mutasiStokSales.findMany({
+        where: {
+          reversal_of_id: {
+            in: incomingMutations.map(
+              ({ id_mutasi_stok_sales }) => id_mutasi_stok_sales,
+            ),
+          },
+        },
+        select: { reversal_of_id: true },
+      });
+      if (existingReversals.length > 0) {
+        throw new BadRequestException(
+          'Mutasi Produk Out sudah memiliki pembatalan Stok Sales',
+        );
+      }
+
+      for (const mutation of incomingMutations) {
+        const stockUpdate = await tx.stokSales.updateMany({
+          where: {
+            id_rencana: mutation.id_rencana,
+            id_batch: mutation.id_batch,
+            kondisi: 'NORMAL',
+            stok: { gte: mutation.qty },
+          },
+          data: {
+            stok: { decrement: mutation.qty },
+          },
+        });
+
+        if (stockUpdate.count !== 1) {
+          throw new BadRequestException(
+            `Stok Sales untuk Plan ${mutation.id_rencana} batch ${mutation.id_batch} tidak cukup untuk membatalkan Produk Out`,
+          );
+        }
+
+        await tx.mutasiStokSales.create({
+          data: {
+            id_rencana: mutation.id_rencana,
+            id_batch: mutation.id_batch,
+            kondisi: 'NORMAL',
+            jenis: 'KELUAR',
+            qty: mutation.qty,
+            reversal_of_id: mutation.id_mutasi_stok_sales,
+            idempotency_key: `produk-out-cancel:${mutation.id_mutasi_stok_sales}`,
+            keterangan: `Pembatalan Produk Out #${produkOut.id_produk_out}`,
+          },
+        });
+      }
+    }
+
+    for (const detail of sortByStokGudangKey(
+      produkOut.detailProdukOut.map((item) => ({
+        ...item,
+        id_gudang: produkOut.id_gudang,
+      })),
+    )) {
+      const stockUpdate = await tx.stokGudang.updateMany({
+        where: {
+          id_batch: detail.id_batch,
+          id_gudang: produkOut.id_gudang,
+        },
+        data: {
+          stok: { increment: detail.qty },
+        },
+      });
+
+      if (stockUpdate.count !== 1) {
+        throw new BadRequestException(
+          `Stok gudang untuk batch ${detail.id_batch} tidak ditemukan`,
+        );
+      }
+
+      await tx.mutasiBatch.create({
+        data: {
+          id_produk: detail.id_produk,
+          id_gudang: produkOut.id_gudang,
+          id_batch: detail.id_batch,
+          id_produk_out: produkOut.id_produk_out,
+          tanggal: getJakartaCalendarDate(),
+          stok_masuk: detail.qty,
+          stok_keluar: 0,
+          keterangan: `Pembatalan Produk Out #${produkOut.id_produk_out}`,
+        },
+      });
+    }
+
+    if (produkOut.id_kasbon_produk !== null) {
+      const kasbonUpdate = await tx.kasbonProduk.updateMany({
+        where: {
+          id_kasbon_produk: produkOut.id_kasbon_produk,
+          status: 'ONLOADING',
+        },
+        data: { status: 'BATAL' },
+      });
+
+      if (kasbonUpdate.count !== 1) {
+        throw new BadRequestException(
+          'Status Kasbon Produk berubah. Muat ulang data dan coba lagi.',
+        );
+      }
+    }
+
   }
 
   async findAll() {

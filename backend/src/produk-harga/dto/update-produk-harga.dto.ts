@@ -1,4 +1,11 @@
-import { PartialType } from '@nestjs/mapped-types';
-import { CreateProdukHargaDto } from './create-produk-harga.dto';
+import { createZodDto } from 'nestjs-zod';
+import { z } from 'zod';
+import { ProdukHargaItemSchema } from './create-produk-harga.dto';
 
-export class UpdateProdukHargaDto extends PartialType(CreateProdukHargaDto) {}
+export const UpdateProdukHargaSchema = z.object({
+  daftar_harga: z.array(ProdukHargaItemSchema),
+}).strict();
+
+export class UpdateProdukHargaDto extends createZodDto(
+  UpdateProdukHargaSchema,
+) {}

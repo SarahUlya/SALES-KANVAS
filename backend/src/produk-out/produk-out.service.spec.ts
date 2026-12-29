@@ -23,6 +23,7 @@ type MockTransaction = {
   mutasiBatch: {
     create: jest.Mock;
   };
+  $queryRaw: jest.Mock;
 };
 
 const makeTransaction = (): MockTransaction => ({
@@ -49,6 +50,7 @@ const makeTransaction = (): MockTransaction => ({
   mutasiBatch: {
     create: jest.fn().mockResolvedValue({}),
   },
+  $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 3 }]),
 });
 
 const makeDto = (): CreateProdukOutDto => ({
@@ -166,6 +168,22 @@ describe('ProdukOutService', () => {
         stok: { decrement: 3 },
       },
     });
+
+  });
+
+  it('locks the Plan before reading its status or creating Produk Out', async () => {
+    await service.create(makeDto(), 1, '127.0.0.1');
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.rencanaKanvas.findUnique.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.produkOut.create.mock.invocationCallOrder[0],
+    );
+    expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      tx.stokGudang.updateMany.mock.invocationCallOrder[0],
+    );
   });
 
   it('allocates the requested quantity across batches in FEFO order', async () => {
@@ -223,6 +241,48 @@ describe('ProdukOutService', () => {
         }),
       }),
     );
+  });
+
+  it('keeps FEFO allocation order but mutates warehouse stock by batch ID', async () => {
+    tx.stokGudang.findMany.mockResolvedValue([
+      { id_batch: 12, stok: 3, batch: { id_produk: 1 } },
+      { id_batch: 42, stok: 3, batch: { id_produk: 2 } },
+    ]);
+
+    await service.create(
+      {
+        ...makeDto(),
+        detailProdukOut: [
+          { id_produk: 2, qty: 1 },
+          { id_produk: 1, qty: 1 },
+        ],
+      },
+      1,
+      '127.0.0.1',
+    );
+
+    expect(tx.produkOut.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          detailProdukOut: {
+            create: [
+              { id_produk: 2, id_batch: 42, qty: 1 },
+              { id_produk: 1, id_batch: 12, qty: 1 },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(
+      tx.stokGudang.updateMany.mock.calls.map(
+        ([args]) => args.where.id_batch,
+      ),
+    ).toEqual([12, 42]);
+    expect(
+      tx.mutasiBatch.create.mock.calls.map(
+        ([args]) => args.data.id_batch,
+      ),
+    ).toEqual([12, 42]);
   });
 
   it('rejects when eligible stock is insufficient and leaves inventory untouched', async () => {

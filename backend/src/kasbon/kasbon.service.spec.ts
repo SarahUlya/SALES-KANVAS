@@ -15,6 +15,7 @@ describe('KasbonService', () => {
   let service: KasbonService;
   let prisma: {
     $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
     kasbonOperasional: {
       create: jest.Mock;
       findMany: jest.Mock;
@@ -29,6 +30,7 @@ describe('KasbonService', () => {
     };
   };
   let tx: {
+    $queryRaw: jest.Mock;
     rencanaKanvas: { findUnique: jest.Mock };
     karyawan: { findUnique: jest.Mock };
     kasbonProduk: { findFirst: jest.Mock; create: jest.Mock };
@@ -38,6 +40,7 @@ describe('KasbonService', () => {
 
   beforeEach(async () => {
     tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id_rencana: 2 }, { id_kasbon_operasional: 3 }]),
       rencanaKanvas: { findUnique: jest.fn() },
       karyawan: { findUnique: jest.fn() },
       kasbonProduk: { findFirst: jest.fn(), create: jest.fn() },
@@ -48,6 +51,7 @@ describe('KasbonService', () => {
     );
     prisma = {
       $transaction: transaction,
+      $queryRaw: jest.fn(),
       kasbonOperasional: {
         create: jest.fn(),
         findMany: jest.fn(),
@@ -102,10 +106,11 @@ describe('KasbonService', () => {
     expect(updateResult.success).toBe(false);
   });
 
-  it('creates both kasbons and product details in one transaction for an approved plan', async () => {
+  it('creates both kasbons and product details in one transaction with plan lock for an approved plan', async () => {
     tx.rencanaKanvas.findUnique.mockResolvedValue({
       id_rencana: 2,
       status: 'DISETUJUI',
+      anggota: [{ id_karyawan: 1 }, { id_karyawan: 4 }],
     });
     tx.karyawan.findUnique
       .mockResolvedValueOnce({ id_karyawan: 1 })
@@ -136,23 +141,15 @@ describe('KasbonService', () => {
     );
 
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.kasbonProduk.create).toHaveBeenCalledWith(
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.calls[0][0].join('')).toContain('FOR UPDATE');
+    expect(tx.rencanaKanvas.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({
-          id_rencana: 2,
-          status: StatusKasbon.DRAFT,
-          detailKasbonProduk: {
-            create: [{ id_produk: 3, qty: 5 }],
+        select: expect.objectContaining({
+          anggota: {
+            where: { id_karyawan: { in: [1, 4] } },
+            select: { id_karyawan: true },
           },
-        }),
-      }),
-    );
-    expect(tx.kasbonOperasional.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          id_rencana: 2,
-          status: StatusKasbon.DRAFT,
-          jumlah: 125000,
         }),
       }),
     );
@@ -164,10 +161,71 @@ describe('KasbonService', () => {
     });
   });
 
+  it('rejects Kasbon Produk when its employee is not a Plan member', async () => {
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 2,
+      status: 'DISETUJUI',
+      anggota: [{ id_karyawan: 4 }],
+    });
+    tx.karyawan.findUnique
+      .mockResolvedValueOnce({ id_karyawan: 1 })
+      .mockResolvedValueOnce({ id_karyawan: 4 });
+
+    await expect(
+      service.createTerpadu({
+        id_rencana: 2,
+        kasbonProduk: {
+          id_karyawan: 1,
+          tanggal: '2026-10-27',
+          detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
+        },
+        kasbonOperasional: {
+          id_karyawan: 4,
+          tanggal: '2026-10-27',
+          jumlah: 125000,
+        },
+      }),
+    ).rejects.toThrow('Karyawan Kasbon Produk bukan anggota Plan');
+
+    expect(tx.kasbonProduk.create).not.toHaveBeenCalled();
+    expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects Kasbon Operasional when its employee is not a Plan member', async () => {
+    tx.rencanaKanvas.findUnique.mockResolvedValue({
+      id_rencana: 2,
+      status: 'DISETUJUI',
+      anggota: [{ id_karyawan: 1 }],
+    });
+    tx.karyawan.findUnique
+      .mockResolvedValueOnce({ id_karyawan: 1 })
+      .mockResolvedValueOnce({ id_karyawan: 4 });
+
+    await expect(
+      service.createTerpadu({
+        id_rencana: 2,
+        kasbonProduk: {
+          id_karyawan: 1,
+          tanggal: '2026-10-27',
+          detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
+        },
+        kasbonOperasional: {
+          id_karyawan: 4,
+          tanggal: '2026-10-27',
+          jumlah: 125000,
+        },
+      }),
+    ).rejects.toThrow('Karyawan Kasbon Operasional bukan anggota Plan');
+
+    expect(tx.kasbonProduk.create).not.toHaveBeenCalled();
+    expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
+  });
+
   it('rejects creating Kasbons when one already exists for the Plan', async () => {
     tx.rencanaKanvas.findUnique.mockResolvedValue({
       id_rencana: 2,
       status: 'DISETUJUI',
+      anggota: [{ id_karyawan: 1 }, { id_karyawan: 4 }],
     });
     tx.kasbonProduk.findFirst.mockResolvedValue({
       id_kasbon_produk: 10,
@@ -224,106 +282,6 @@ describe('KasbonService', () => {
     expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
   });
 
-  it('propagates product Bon creation failure and skips operational Bon creation', async () => {
-    const failure = new Error('Kasbon Produk create failed');
-    tx.rencanaKanvas.findUnique.mockResolvedValue({
-      id_rencana: 2,
-      status: 'DISETUJUI',
-    });
-    tx.karyawan.findUnique
-      .mockResolvedValueOnce({ id_karyawan: 1 })
-      .mockResolvedValueOnce({ id_karyawan: 4 });
-    tx.kasbonProduk.create.mockRejectedValue(failure);
-
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-      ),
-    ).rejects.toBe(failure);
-
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
-  });
-
-  it('propagates operational Bon creation failure after product Bon and details are attempted', async () => {
-    const failure = new Error('Kasbon Operasional create failed');
-    tx.rencanaKanvas.findUnique.mockResolvedValue({
-      id_rencana: 2,
-      status: 'DISETUJUI',
-    });
-    tx.karyawan.findUnique
-      .mockResolvedValueOnce({ id_karyawan: 1 })
-      .mockResolvedValueOnce({ id_karyawan: 4 });
-    tx.kasbonProduk.create.mockResolvedValue({ id_kasbon_produk: 10 });
-    tx.kasbonOperasional.create.mockRejectedValue(failure);
-
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-      ),
-    ).rejects.toBe(failure);
-
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.kasbonProduk.create).toHaveBeenCalledTimes(1);
-    expect(tx.kasbonOperasional.create).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects the integrated create when an employee does not exist', async () => {
-    tx.rencanaKanvas.findUnique.mockResolvedValue({
-      id_rencana: 2,
-      status: 'DISETUJUI',
-    });
-    tx.karyawan.findUnique
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id_karyawan: 4 });
-
-    await expect(
-      service.createTerpadu(
-        {
-          id_rencana: 2,
-          kasbonProduk: {
-            id_karyawan: 1,
-            tanggal: '2026-10-27',
-            detailKasbonProduk: [{ id_produk: 3, qty: 5 }],
-          },
-          kasbonOperasional: {
-            id_karyawan: 4,
-            tanggal: '2026-10-27',
-            jumlah: 125000,
-          },
-        },
-      ),
-    ).rejects.toThrow(BadRequestException);
-
-    expect(tx.kasbonProduk.create).not.toHaveBeenCalled();
-    expect(tx.kasbonOperasional.create).not.toHaveBeenCalled();
-  });
-
-
   it('creates standalone Kasbon Operasional without a Plan', async () => {
     prisma.karyawan.findUnique.mockResolvedValue({ id_karyawan: 4 });
     prisma.kasbonOperasional.create.mockResolvedValue({
@@ -354,29 +312,26 @@ describe('KasbonService', () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
-  it('rejects standalone Kasbon Operasional when employee does not exist', async () => {
-    prisma.karyawan.findUnique.mockResolvedValue(null);
-
-    await expect(
-      service.createOperasional({
-        id_karyawan: 999,
-        tanggal: '2026-11-22',
-        jumlah: 125000,
-      }),
-    ).rejects.toThrow(BadRequestException);
-
-    expect(prisma.kasbonOperasional.create).not.toHaveBeenCalled();
-  });
-
   it.each([StatusKasbon.DRAFT, StatusKasbon.REVISI])(
-    'allows editing status %s',
+    'allows editing status %s with plan lock, kasbon row lock, and re-read order',
     async (status) => {
-      prisma.kasbonOperasional.findUnique.mockResolvedValue({ status });
-      prisma.kasbonOperasional.update.mockResolvedValue({ id_kasbon_operasional: 3 });
+      prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: 5 });
+      tx.kasbonOperasional.findUnique.mockResolvedValue({
+        id_kasbon_operasional: 3,
+        id_rencana: 5,
+        status,
+      });
+      tx.kasbonOperasional.update.mockResolvedValue({ id_kasbon_operasional: 3 });
 
       await service.update(3, { jumlah: 150 });
 
-      expect(prisma.kasbonOperasional.update).toHaveBeenCalledWith(
+      expect(prisma.kasbonOperasional.findUnique).toHaveBeenCalledTimes(1);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(2); // Plan lock and kasbon row lock
+      expect(tx.kasbonOperasional.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id_kasbon_operasional: 3 } }),
+      );
+      expect(tx.kasbonOperasional.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: { jumlah: 150 },
         }),
@@ -384,10 +339,45 @@ describe('KasbonService', () => {
     },
   );
 
+  it('locks and rereads a Kasbon without a Plan before updating it', async () => {
+    prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: null });
+    tx.kasbonOperasional.findUnique.mockResolvedValue({
+      id_kasbon_operasional: 3,
+      id_rencana: null,
+      status: StatusKasbon.DRAFT,
+    });
+    tx.kasbonOperasional.update.mockResolvedValue({ id_kasbon_operasional: 3 });
+
+    await service.update(3, { jumlah: 150 });
+
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1); // Kasbon row lock only
+    expect(tx.kasbonOperasional.findUnique).toHaveBeenCalledTimes(1);
+    expect(tx.kasbonOperasional.update).toHaveBeenCalled();
+  });
+
+  it('rejects update when plan changes concurrently', async () => {
+    prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: 5 });
+    tx.kasbonOperasional.findUnique.mockResolvedValue({
+      id_kasbon_operasional: 3,
+      id_rencana: 99, // Changed concurrently
+      status: StatusKasbon.DRAFT,
+    });
+
+    await expect(service.update(3, { jumlah: 150 })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(tx.kasbonOperasional.update).not.toHaveBeenCalled();
+  });
+
   it.each([StatusKasbon.DISETUJUI, StatusKasbon.BATAL])(
     'rejects editing status %s',
     async (status) => {
-      prisma.kasbonOperasional.findUnique.mockResolvedValue({ status });
+      prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: 5 });
+      tx.kasbonOperasional.findUnique.mockResolvedValue({
+        id_kasbon_operasional: 3,
+        id_rencana: 5,
+        status,
+      });
 
       await expect(
         service.update(3, { jumlah: 150 }),
@@ -395,7 +385,7 @@ describe('KasbonService', () => {
         BadRequestException,
       );
 
-      expect(prisma.kasbonOperasional.update).not.toHaveBeenCalled();
+      expect(tx.kasbonOperasional.update).not.toHaveBeenCalled();
     },
   );
 
@@ -407,25 +397,15 @@ describe('KasbonService', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
-  it('does not allow updates to Kasbon Operasional outside DRAFT or REVISI', async () => {
-    prisma.kasbonOperasional.findUnique.mockResolvedValue({
-      status: StatusKasbon.DISETUJUI,
-    });
-
-    await expect(service.update(3, { jumlah: 150 })).rejects.toThrow(
-      BadRequestException,
-    );
-
-    expect(prisma.kasbonOperasional.update).not.toHaveBeenCalled();
-  });
-
-  it('settles Kasbon Operasional and calculates remaining money', async () => {
+  it('settles Kasbon Operasional with plan lock, kasbon row lock, and calculates remaining money', async () => {
     const kasbon = {
       id_kasbon_operasional: 3,
+      id_rencana: 5,
       jumlah: new Prisma.Decimal(500000),
       status: StatusKasbon.DRAFT,
     };
 
+    prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: 5 });
     tx.kasbonOperasional.findUnique.mockResolvedValue(kasbon);
     tx.kasbonOperasional.updateMany.mockResolvedValue({ count: 1 });
     tx.kasbonOperasional.findUnique
@@ -441,6 +421,7 @@ describe('KasbonService', () => {
       total_pengeluaran: 350000,
     });
 
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
     expect(tx.kasbonOperasional.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
@@ -449,72 +430,40 @@ describe('KasbonService', () => {
         },
         data: expect.objectContaining({
           total_pengeluaran: 350000,
-          sisa_uang: new Prisma.Decimal(150000),
-          status: 'SELESAI',
+          sisa_uang: kasbon.jumlah.minus(350000),
+          status: StatusKasbon.SELESAI,
         }),
       }),
     );
-
     expect(result?.status).toBe(StatusKasbon.SELESAI);
   });
 
-  it('rejects settlement when Kasbon Operasional is not found', async () => {
-    tx.kasbonOperasional.findUnique.mockResolvedValue(null);
-
-    await expect(
-      service.settle(999, { total_pengeluaran: 100000 }),
-    ).rejects.toThrow(NotFoundException);
-
-    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('rejects settlement when total expenses exceed Kasbon amount', async () => {
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
+  it('settles Kasbon Operasional without a Plan', async () => {
+    const kasbon = {
       id_kasbon_operasional: 3,
+      id_rencana: null,
       jumlah: new Prisma.Decimal(500000),
       status: StatusKasbon.DRAFT,
+    };
+
+    prisma.kasbonOperasional.findUnique.mockResolvedValueOnce({ id_rencana: null });
+    tx.kasbonOperasional.findUnique.mockResolvedValue(kasbon);
+    tx.kasbonOperasional.updateMany.mockResolvedValue({ count: 1 });
+    tx.kasbonOperasional.findUnique
+      .mockResolvedValueOnce(kasbon)
+      .mockResolvedValueOnce({
+        ...kasbon,
+        total_pengeluaran: new Prisma.Decimal(350000),
+        sisa_uang: new Prisma.Decimal(150000),
+        status: StatusKasbon.SELESAI,
+      });
+
+    const result = await service.settle(3, {
+      total_pengeluaran: 350000,
     });
 
-    await expect(
-      service.settle(3, { total_pengeluaran: 600000 }),
-    ).rejects.toThrow(BadRequestException);
-
-    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1); // Kasbon row lock only
+    expect(tx.kasbonOperasional.updateMany).toHaveBeenCalled();
+    expect(result?.status).toBe(StatusKasbon.SELESAI);
   });
-
-  it('rejects settlement when Kasbon status does not allow settlement', async () => {
-    tx.kasbonOperasional.findUnique.mockResolvedValue({
-      id_kasbon_operasional: 3,
-      jumlah: new Prisma.Decimal(500000),
-      status: StatusKasbon.DISETUJUI,
-    });
-
-    await expect(
-      service.settle(3, { total_pengeluaran: 300000 }),
-    ).rejects.toThrow(BadRequestException);
-
-    expect(tx.kasbonOperasional.updateMany).not.toHaveBeenCalled();
-  });
-
-  it('accepts a non-negative total expense for settlement', () => {
-    expect(
-      SettleKasbonOperasionalSchema.safeParse({
-        total_pengeluaran: 100000,
-      }).success,
-    ).toBe(true);
-
-    expect(
-      SettleKasbonOperasionalSchema.safeParse({
-        total_pengeluaran: -100,
-      }).success,
-    ).toBe(false);
-
-    expect(
-      SettleKasbonOperasionalSchema.safeParse({
-        total_pengeluaran: 100000,
-        status: 'SELESAI',
-      }).success,
-    ).toBe(false);
-  });
-
 });

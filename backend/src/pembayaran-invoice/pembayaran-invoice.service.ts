@@ -13,6 +13,7 @@ import {
 } from './dto/create-pembayaran-invoice.dto';
 import { Prisma } from '@prisma/client';
 import { createPembayaranInvoice } from './pembayaran-invoice.helper';
+import { lockPlanForUpdate } from '../plan/plan-lock.helper';
 
 @Injectable()
 export class PembayaranInvoiceService {
@@ -44,6 +45,19 @@ export class PembayaranInvoiceService {
 
             if (!invoice) {
               throw new NotFoundException('Invoice tidak ditemukan');
+            }
+
+            await lockPlanForUpdate(tx, invoice.id_rencana);
+
+            const plan = await tx.rencanaKanvas.findUnique({
+              where: { id_rencana: invoice.id_rencana },
+              select: { status: true },
+            });
+
+            if (plan?.status === 'BATAL') {
+              throw new BadRequestException(
+                'Pembayaran tidak dapat dibuat untuk Invoice dari Plan yang sudah dibatalkan',
+              );
             }
 
             if (invoice.status !== 'KREDIT') {
@@ -87,6 +101,7 @@ export class PembayaranInvoiceService {
                 tanggal: pembayaran.tanggal,
                 debit: 0,
                 kredit: pembayaran.jumlah,
+                sumber: 'PEMBAYARAN',
                 keterangan: `Pembayaran Invoice Outlet #${invoice.id_invoice}`,
               },
             });
@@ -207,6 +222,52 @@ export class PembayaranInvoiceService {
   ) {
     return this.prisma.$transaction(
       async (tx) => {
+        const existingBeforeLock = await tx.pembayaranInvoice.findUnique({
+          where: { id_pembayaran: id },
+          include: {
+            invoice: true,
+            kartuPiutang: true,
+          },
+        });
+
+        if (!existingBeforeLock) {
+          throw new NotFoundException(
+            'Pembayaran invoice tidak ditemukan',
+          );
+        }
+
+        const invoiceId = dto.id_invoice ?? existingBeforeLock.id_invoice;
+
+        const targetInvoiceBeforeLock = await tx.invoiceOutlet.findUnique({
+          where: { id_invoice: invoiceId },
+        });
+
+        if (!targetInvoiceBeforeLock) {
+          throw new NotFoundException('Invoice tidak ditemukan');
+        }
+
+        const planIds = [
+          ...new Set([
+            existingBeforeLock.invoice.id_rencana,
+            targetInvoiceBeforeLock.id_rencana,
+          ]),
+        ].sort((left, right) => left - right);
+
+        for (const planId of planIds) {
+          await lockPlanForUpdate(tx, planId);
+        }
+
+        const targetPlans = await tx.rencanaKanvas.findMany({
+          where: { id_rencana: { in: planIds } },
+          select: { status: true },
+        });
+
+        if (targetPlans.some((p) => p.status === 'BATAL')) {
+          throw new BadRequestException(
+            'Pembayaran tidak dapat diubah untuk Invoice dari Plan yang sudah dibatalkan',
+          );
+        }
+
         const existing = await tx.pembayaranInvoice.findUnique({
           where: { id_pembayaran: id },
           include: {
@@ -221,7 +282,15 @@ export class PembayaranInvoiceService {
           );
         }
 
-        const invoiceId = dto.id_invoice ?? existing.id_invoice;
+        if (
+          existing.id_invoice !== existingBeforeLock.id_invoice ||
+          existing.invoice.id_rencana !==
+            existingBeforeLock.invoice.id_rencana
+        ) {
+          throw new BadRequestException(
+            'Invoice sumber pembayaran berubah. Muat ulang data dan coba lagi.',
+          );
+        }
 
         const invoice = await tx.invoiceOutlet.findUnique({
           where: { id_invoice: invoiceId },
@@ -229,6 +298,12 @@ export class PembayaranInvoiceService {
 
         if (!invoice) {
           throw new NotFoundException('Invoice tidak ditemukan');
+        }
+
+        if (invoice.id_rencana !== targetInvoiceBeforeLock.id_rencana) {
+          throw new BadRequestException(
+            'Plan Invoice tujuan berubah. Muat ulang data dan coba lagi.',
+          );
         }
 
         if (invoice.status !== 'KREDIT') {
@@ -295,6 +370,7 @@ export class PembayaranInvoiceService {
           tanggal: tanggalPembayaran,
           debit: 0,
           kredit: jumlahPembayaran,
+          sumber: 'PEMBAYARAN' as const,
           keterangan: `Pembayaran Invoice Outlet #${invoice.id_invoice}`,
         };
 
@@ -326,6 +402,37 @@ export class PembayaranInvoiceService {
   async remove(id: number) {
     return this.prisma.$transaction(
       async (tx) => {
+        const pembayaranBeforeLock = await tx.pembayaranInvoice.findUnique({
+          where: { id_pembayaran: id },
+        });
+
+        if (!pembayaranBeforeLock) {
+          throw new NotFoundException(
+            'Pembayaran invoice tidak ditemukan',
+          );
+        }
+
+        const invoiceBeforeLock = await tx.invoiceOutlet.findUnique({
+          where: { id_invoice: pembayaranBeforeLock.id_invoice },
+        });
+
+        if (!invoiceBeforeLock) {
+          throw new NotFoundException('Invoice tidak ditemukan');
+        }
+
+        await lockPlanForUpdate(tx, invoiceBeforeLock.id_rencana);
+
+        const targetPlan = await tx.rencanaKanvas.findUnique({
+          where: { id_rencana: invoiceBeforeLock.id_rencana },
+          select: { status: true },
+        });
+
+        if (targetPlan?.status === 'BATAL') {
+          throw new BadRequestException(
+            'Pembayaran tidak dapat dihapus untuk Invoice dari Plan yang sudah dibatalkan',
+          );
+        }
+
         const pembayaran = await tx.pembayaranInvoice.findUnique({
           where: { id_pembayaran: id },
         });
@@ -333,6 +440,26 @@ export class PembayaranInvoiceService {
         if (!pembayaran) {
           throw new NotFoundException(
             'Pembayaran invoice tidak ditemukan',
+          );
+        }
+
+        if (pembayaran.id_invoice !== pembayaranBeforeLock.id_invoice) {
+          throw new BadRequestException(
+            'Invoice pembayaran berubah. Muat ulang data dan coba lagi.',
+          );
+        }
+
+        const invoice = await tx.invoiceOutlet.findUnique({
+          where: { id_invoice: pembayaran.id_invoice },
+        });
+
+        if (!invoice) {
+          throw new NotFoundException('Invoice tidak ditemukan');
+        }
+
+        if (invoice.id_rencana !== invoiceBeforeLock.id_rencana) {
+          throw new BadRequestException(
+            'Plan Invoice berubah. Muat ulang data dan coba lagi.',
           );
         }
 
