@@ -10,7 +10,7 @@ WHERE lower(
     ' ',
     'g'
   )
-) IN ('normal', 'promo', 'member', 'sumbangan');
+) IN ('normal');
 
 -- Prisma schema cannot represent this normalized expression index; preserve it in later migrations.
 CREATE UNIQUE INDEX "tipe_harga_nama_tipe_normalized_key"
