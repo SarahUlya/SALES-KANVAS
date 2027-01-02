@@ -26,13 +26,18 @@ export type DetailProdukIn = DetailProdukInPayload & {
   batch: Batch | null;
 };
 
+
+export type SourceTypeProdukIn = "PRODUKSI" | "TOKO" | "SALES_KANVAS";
+
 export type ProdukInPayload = {
   id_gudang: number;
   tanggal: string;
   jenis_transaksi: string;
+  source_type: SourceTypeProdukIn;
   keterangan?: string | null;
   detailProdukIn: DetailProdukInPayload[];
 };
+
 
 export type UpdateProdukInPayload = Partial<ProdukInPayload>;
 
@@ -41,6 +46,7 @@ export type ProdukIn = {
   id_gudang: number;
   tanggal: string;
   jenis_transaksi: string;
+  source_type: SourceTypeProdukIn;
   keterangan: string | null;
   gudang: Gudang | null;
   detailProdukIn: DetailProdukIn[];

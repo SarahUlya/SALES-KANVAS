@@ -3,6 +3,7 @@ import { api } from "@/lib/api";
 import type {
   KartuPiutang,
   KartuPiutangPayload,
+  KartuPiutangSummary,
   UpdateKartuPiutangPayload,
 } from "../types/kartuPiutang.types";
 
@@ -13,6 +14,13 @@ export function useKartuPiutangList() {
   return useQuery({
     queryKey: KEY,
     queryFn: () => api<KartuPiutang[]>(URL),
+  });
+}
+
+export function useKartuPiutangSummary() {
+  return useQuery({
+    queryKey: [...KEY, "summary"],
+    queryFn: () => api<KartuPiutangSummary[]>(`${URL}/summary`),
   });
 }
 

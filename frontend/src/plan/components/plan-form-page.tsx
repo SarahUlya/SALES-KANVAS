@@ -1,5 +1,6 @@
 import { useState, type SubmitEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { Plus, Trash2, UserCheck } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/shared/form-field";
@@ -16,6 +17,7 @@ import { useCreatePlan, usePlan, useRevisePlan } from "../hooks/usePlan";
 import {
   PLAN_STATUSES,
   type Plan,
+  type PlanMemberPayload,
   type PlanOutletPayload,
   type PlanPayload,
 } from "../types/plan.types";
@@ -36,6 +38,42 @@ export function PlanFormPage() {
 }
 
 const today = () => new Date().toLocaleDateString("en-CA");
+
+type MemberRow = {
+  key: number;
+  id_karyawan: string;
+  role: string;
+  is_primary: boolean;
+};
+
+const initialMembers = (plan: Plan | null): MemberRow[] => {
+  if (plan?.anggota?.length) {
+    return plan.anggota.map((member, index) => ({
+      key: member.id_anggota ?? (index + 1),
+      id_karyawan: String(member.id_karyawan),
+      role: member.role || "Sales",
+      is_primary: Boolean(member.is_primary),
+    }));
+  }
+  if (plan?.id_karyawan) {
+    return [
+      {
+        key: 1,
+        id_karyawan: String(plan.id_karyawan),
+        role: "Sales",
+        is_primary: true,
+      },
+    ];
+  }
+  return [
+    {
+      key: 1,
+      id_karyawan: "",
+      role: "Sales",
+      is_primary: true,
+    },
+  ];
+};
 
 function PlanForm({ plan }: { plan: Plan | null }) {
   const navigate = useNavigate();
@@ -65,6 +103,7 @@ function PlanForm({ plan }: { plan: Plan | null }) {
   } = useOutlets();
 
   const [errors, setErrors] = useState<FieldErrors>({});
+  const [members, setMembers] = useState<MemberRow[]>(() => initialMembers(plan));
   const [detailRencana, setDetailRencana] = useState<PlanOutletPayload[]>(
     plan?.detailRencana.map(({ id_outlet, urutan }) => ({
       id_outlet,
@@ -76,6 +115,49 @@ function PlanForm({ plan }: { plan: Plan | null }) {
   const optionsError =
     areasError || vehiclesError || employeesError || outletsError;
 
+  const updateMember = (
+    key: number,
+    field: "id_karyawan" | "role",
+    value: string,
+  ) => {
+    setMembers((current) =>
+      current.map((item) =>
+        item.key === key ? { ...item, [field]: value } : item,
+      ),
+    );
+  };
+
+  const setPrimaryMember = (key: number) => {
+    setMembers((current) =>
+      current.map((item) => ({
+        ...item,
+        is_primary: item.key === key,
+      })),
+    );
+  };
+
+  const addMemberRow = () => {
+    setMembers((current) => [
+      ...current,
+      {
+        key: Date.now() + Math.random(),
+        id_karyawan: "",
+        role: current.length === 0 ? "Sales" : "Helper",
+        is_primary: current.length === 0,
+      },
+    ]);
+  };
+
+  const removeMemberRow = (key: number) => {
+    setMembers((current) => {
+      const next = current.filter((item) => item.key !== key);
+      if (next.length > 0 && !next.some((item) => item.is_primary)) {
+        next[0].is_primary = true;
+      }
+      return next;
+    });
+  };
+
   function onSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
@@ -83,6 +165,37 @@ function PlanForm({ plan }: { plan: Plan | null }) {
     const status = PLAN_STATUSES.find(
       (candidate) => candidate === text(fd, "status"),
     );
+
+    if (members.length === 0) {
+      toast.error("Plan harus memiliki minimal satu anggota tim.");
+      return;
+    }
+
+    if (
+      members.some(
+        (m) =>
+          !Number.isInteger(Number(m.id_karyawan)) ||
+          Number(m.id_karyawan) <= 0 ||
+          !m.role.trim(),
+      )
+    ) {
+      toast.error("Lengkapi pilihan karyawan dan role untuk setiap anggota tim.");
+      return;
+    }
+
+    const selectedEmployeeIds = members.map((m) => Number(m.id_karyawan));
+    if (new Set(selectedEmployeeIds).size !== selectedEmployeeIds.length) {
+      toast.error(
+        "Satu karyawan tidak boleh terdaftar lebih dari satu kali dalam tim anggota.",
+      );
+      return;
+    }
+
+    const primaryCount = members.filter((m) => m.is_primary).length;
+    if (primaryCount !== 1) {
+      toast.error("Tentukan tepat satu anggota tim sebagai anggota Primary.");
+      return;
+    }
 
     if (
       detailRencana.some(
@@ -97,8 +210,14 @@ function PlanForm({ plan }: { plan: Plan | null }) {
       return;
     }
 
+    const anggotaPayload: PlanMemberPayload[] = members.map((m) => ({
+      id_karyawan: Number(m.id_karyawan),
+      role: m.role.trim(),
+      is_primary: m.is_primary,
+    }));
+
     const payload: PlanPayload = {
-      id_karyawan: num(fd, "id_karyawan"),
+      anggota: anggotaPayload,
       id_kendaraan: num(fd, "id_kendaraan"),
       id_wilayah: num(fd, "id_wilayah"),
       tanggal: text(fd, "tanggal"),
@@ -137,27 +256,6 @@ function PlanForm({ plan }: { plan: Plan | null }) {
       </div>
 
       <section className="grid gap-4 rounded-lg border p-4 sm:grid-cols-2">
-        <FormField
-          label="Karyawan"
-          htmlFor="id_karyawan"
-          required
-          error={errors.id_karyawan}
-        >
-          <SelectInput
-            id="id_karyawan"
-            name="id_karyawan"
-            required
-            disabled={loadingOptions || optionsError}
-            placeholder="Pilih karyawan…"
-            options={employees.map((employee) => ({
-              value: String(employee.id_karyawan),
-              label: employee.nama,
-            }))}
-            defaultValue={plan?.id_karyawan.toString()}
-            aria-invalid={!!errors.id_karyawan}
-          />
-        </FormField>
-
         <FormField
           label="Kendaraan"
           htmlFor="id_kendaraan"
@@ -239,6 +337,97 @@ function PlanForm({ plan }: { plan: Plan | null }) {
           </FormField>
         )}
       </section>
+
+      <fieldset className="grid gap-3 rounded-lg border p-4">
+        <legend className="px-1 text-sm font-medium">Tim Anggota Plan</legend>
+        {members.map((member, index) => {
+          const selectedOtherIds = members
+            .filter((m) => m.key !== member.key && m.id_karyawan)
+            .map((m) => m.id_karyawan);
+          const availableEmployees = employees.filter(
+            (emp) => !selectedOtherIds.includes(String(emp.id_karyawan)),
+          );
+
+          return (
+            <div
+              key={member.key}
+              className="grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_12rem_auto_auto] sm:items-end"
+            >
+              <FormField
+                label={`Anggota ${index + 1}`}
+                htmlFor={`member-emp-${member.key}`}
+                required
+              >
+                <SelectInput
+                  id={`member-emp-${member.key}`}
+                  value={member.id_karyawan}
+                  onValueChange={(val) =>
+                    updateMember(member.key, "id_karyawan", val)
+                  }
+                  required
+                  disabled={loadingOptions || optionsError}
+                  placeholder="Pilih karyawan…"
+                  options={availableEmployees.map((emp) => ({
+                    value: String(emp.id_karyawan),
+                    label: emp.nama,
+                  }))}
+                />
+              </FormField>
+
+              <FormField
+                label="Role"
+                htmlFor={`member-role-${member.key}`}
+                required
+              >
+                <Input
+                  id={`member-role-${member.key}`}
+                  type="text"
+                  placeholder="Sales / Sopir / Helper"
+                  required
+                  value={member.role}
+                  onChange={(e) =>
+                    updateMember(member.key, "role", e.target.value)
+                  }
+                />
+              </FormField>
+
+              <div className="flex flex-col justify-end gap-1.5 pb-2">
+                <span className="text-xs text-muted-foreground">Primary</span>
+                <label className="flex items-center gap-1.5 text-sm font-medium cursor-pointer">
+                  <input
+                    type="radio"
+                    name="primary_member_selection"
+                    checked={member.is_primary}
+                    onChange={() => setPrimaryMember(member.key)}
+                    className="size-4 accent-primary"
+                  />
+                  <UserCheck className="size-4 text-primary" />
+                </label>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label={`Hapus anggota ${index + 1}`}
+                disabled={members.length === 1}
+                onClick={() => removeMemberRow(member.key)}
+              >
+                <Trash2 />
+              </Button>
+            </div>
+          );
+        })}
+
+        <Button
+          type="button"
+          variant="outline"
+          className="w-fit"
+          onClick={addMemberRow}
+        >
+          <Plus /> Tambah Anggota
+        </Button>
+      </fieldset>
 
       <PlanDetailRencanaFields
         rows={detailRencana}

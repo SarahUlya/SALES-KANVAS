@@ -31,6 +31,25 @@ export function useSaveTipeHarga() {
   });
 }
 
+export function useSetTipeHargaStatus() {
+  const qc = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      id_tipe_harga,
+      is_active,
+    }: {
+      id_tipe_harga: number;
+      is_active: boolean;
+    }) =>
+      api<TipeHarga>(`${URL}/${id_tipe_harga}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active }),
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
+  });
+}
+
 export function useDeleteTipeHarga() {
   const qc = useQueryClient();
 

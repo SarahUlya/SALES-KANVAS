@@ -37,6 +37,21 @@ export class PlanService {
     kendaraan: true,
     wilayahKanvas: true,
     detailRencana: { include: { outlet: true } },
+    kasbonProduk: {
+      include: {
+        karyawan: true,
+        detailKasbonProduk: {
+          include: {
+            produk: true,
+          },
+        },
+      },
+    },
+    kasbonOperasional: {
+      include: {
+        karyawan: true,
+      },
+    },
   } satisfies Prisma.RencanaKanvasInclude;
 
   create(dto: CreatePlanDto, _userId: number, _ip: string) {

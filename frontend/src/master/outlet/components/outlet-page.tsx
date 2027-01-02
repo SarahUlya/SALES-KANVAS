@@ -55,6 +55,12 @@ export function OutletPage() {
         `Wilayah #${row.original.id_wilayah}`,
     },
     {
+      id: "tipeHarga",
+      accessorFn: (row) => row.tipeHarga.nama_tipe,
+      header: "Tipe Harga",
+      cell: ({ row }) => row.original.tipeHarga.nama_tipe,
+    },
+    {
       accessorKey: "alamat",
       header: "Alamat",
       cell: ({ row }) => row.original.alamat || "-",

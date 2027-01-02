@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
@@ -29,14 +30,38 @@ export function usePembayaranInvoiceDetail(
 
 export function useCreatePembayaranInvoice() {
   const queryClient = useQueryClient();
+  const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(
+    null,
+  );
 
   return useMutation({
-    mutationFn: (payload: PembayaranInvoicePayload) =>
-      api<PembayaranInvoice>(URL, {
+    mutationFn: (payload: PembayaranInvoicePayload) => {
+      const fingerprint = JSON.stringify(payload);
+      let key =
+        pendingRequest.current?.fingerprint === fingerprint
+          ? pendingRequest.current.key
+          : null;
+      if (!key) {
+        key = crypto.randomUUID();
+        pendingRequest.current = {
+          fingerprint,
+          key,
+        };
+      }
+
+      return api<PembayaranInvoice>(URL, {
         method: "POST",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify(payload),
-      }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: KEY }),
+      });
+    },
+    onSuccess: async (_data, payload) => {
+      await queryClient.invalidateQueries({ queryKey: KEY });
+      await queryClient.invalidateQueries({ queryKey: ["kartu-piutang"] });
+      if (pendingRequest.current?.fingerprint === JSON.stringify(payload)) {
+        pendingRequest.current = null;
+      }
+    },
   });
 }
 

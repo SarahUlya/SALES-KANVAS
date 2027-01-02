@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Pencil } from "lucide-react";
+import { ArrowLeft, Pencil, Wallet } from "lucide-react";
 import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Table,
   TableBody,
@@ -14,16 +16,23 @@ import {
 import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { SelectInput } from "@/components/shared/select-input";
 import { usePermission } from "@/auth/hooks/usePermission";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatRupiah } from "@/lib/format";
 import { errorMessage } from "@/lib/errors";
+import { KasbonTerpaduForm } from "@/kasbon-produk/components/kasbon-terpadu-form";
 import { usePlan, useUpdatePlanStatus } from "../hooks/usePlan";
 import { PLAN_STATUSES, type Plan, type PlanStatus } from "../types/plan.types";
 import { PlanStatusBadge, STATUS_LABEL } from "./plan-status-badge";
 
 export function PlanDetailPage() {
   const planId = Number(useParams().id);
-  const { data: plan, isLoading, isError } = usePlan(planId);
+  const { data: plan, isLoading, isError, refetch } = usePlan(planId);
   const canWrite = usePermission()("plan:write");
+  const canCreateKasbon =
+    usePermission()("kasbon-produk:write") ||
+    usePermission()("kasbon:terpadu:create") ||
+    canWrite;
+
+  const [kasbonTerpaduOpen, setKasbonTerpaduOpen] = useState(false);
 
   if (isLoading)
     return <p className="text-sm text-muted-foreground">Memuat…</p>;
@@ -36,6 +45,19 @@ export function PlanDetailPage() {
   const orderedOutlets = [...(plan.detailRencana ?? [])].sort(
     (a, b) => a.urutan - b.urutan,
   );
+  const teamMembers = plan.anggota ?? [];
+
+  const hasKasbonProduk = !!plan.kasbonProduk;
+  const hasKasbonOperasional = !!plan.kasbonOperasional;
+  const bothKasbonExist = hasKasbonProduk && hasKasbonOperasional;
+  const partialKasbonExist =
+    (hasKasbonProduk || hasKasbonOperasional) && !bothKasbonExist;
+
+  const canShowCreateButton =
+    plan.status === "DISETUJUI" &&
+    canCreateKasbon &&
+    !bothKasbonExist &&
+    !partialKasbonExist;
 
   return (
     <div className="mx-auto grid max-w-4xl gap-6">
@@ -54,18 +76,25 @@ export function PlanDetailPage() {
             <PlanStatusBadge status={plan.status} />
           </div>
         </div>
-        {editable && (
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusControl plan={plan} />
-            <Button
-              variant="outline"
-              nativeButton={false}
-              render={<Link to={`/plan/${plan.id_rencana}/edit`} />}
-            >
-              <Pencil /> Edit Plan
+        <div className="flex flex-wrap items-center gap-2">
+          {canShowCreateButton && (
+            <Button onClick={() => setKasbonTerpaduOpen(true)}>
+              <Wallet /> Buat Kasbon Terpadu
             </Button>
-          </div>
-        )}
+          )}
+          {editable && (
+            <>
+              <StatusControl plan={plan} />
+              <Button
+                variant="outline"
+                nativeButton={false}
+                render={<Link to={`/plan/${plan.id_rencana}/edit`} />}
+              >
+                <Pencil /> Edit Plan
+              </Button>
+            </>
+          )}
+        </div>
       </div>
 
       <dl className="grid gap-4 rounded-lg border p-4 text-sm sm:grid-cols-3">
@@ -74,7 +103,7 @@ export function PlanDetailPage() {
         <Info label="Status">
           <PlanStatusBadge status={plan.status} />
         </Info>
-        <Info label="Karyawan">{plan.karyawan?.nama ?? "-"}</Info>
+        <Info label="Primary Karyawan">{plan.karyawan?.nama ?? "-"}</Info>
         <Info label="Wilayah">
           {plan.wilayahKanvas?.nama_wilayah ?? "-"}
         </Info>
@@ -82,6 +111,151 @@ export function PlanDetailPage() {
           {plan.kendaraan?.nomor_plat ?? "-"}
         </Info>
       </dl>
+
+      {partialKasbonExist && (
+        <div className="rounded-md border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
+          Perhatian: Data Kasbon Terpadu belum lengkap (hanya salah satu kasbon yang tercatat).
+        </div>
+      )}
+
+      {(hasKasbonProduk || hasKasbonOperasional) && (
+        <section className="grid gap-4">
+          <h3 className="font-semibold text-base">Kasbon Plan</h3>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {plan.kasbonProduk && (
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">
+                    Kasbon Produk #{plan.kasbonProduk.id_kasbon_produk}
+                  </CardTitle>
+                  <Badge variant="outline">{plan.kasbonProduk.status}</Badge>
+                </CardHeader>
+                <CardContent className="grid gap-3 text-sm pt-2">
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Karyawan:</span>
+                    <span className="font-medium text-right">
+                      {plan.kasbonProduk.karyawan?.nama ?? "-"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Tanggal:</span>
+                    <span className="font-medium text-right">
+                      {formatDate(plan.kasbonProduk.tanggal)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Keterangan:</span>
+                    <span className="font-medium text-right">
+                      {plan.kasbonProduk.keterangan || "-"}
+                    </span>
+                  </div>
+                  <div className="grid gap-1 pt-2 border-t">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Rincian Produk:
+                    </span>
+                    {plan.kasbonProduk.detailKasbonProduk &&
+                    plan.kasbonProduk.detailKasbonProduk.length > 0 ? (
+                      <ul className="grid gap-1 text-xs">
+                        {plan.kasbonProduk.detailKasbonProduk.map((d) => (
+                          <li
+                            key={d.id_detail_kasbon}
+                            className="flex justify-between items-center bg-muted/40 p-1.5 rounded"
+                          >
+                            <span>
+                              {d.produk?.nama_produk ?? `Produk #${d.id_produk}`}
+                            </span>
+                            <span className="font-medium">Qty: {d.qty}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        Tidak ada rincian produk.
+                      </span>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {plan.kasbonOperasional && (
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-sm font-medium">
+                    Kasbon Operasional #{plan.kasbonOperasional.id_kasbon_operasional}
+                  </CardTitle>
+                  <Badge variant="outline">{plan.kasbonOperasional.status}</Badge>
+                </CardHeader>
+                <CardContent className="grid gap-3 text-sm pt-2">
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Karyawan:</span>
+                    <span className="font-medium text-right">
+                      {plan.kasbonOperasional.karyawan?.nama ?? "-"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Tanggal:</span>
+                    <span className="font-medium text-right">
+                      {formatDate(plan.kasbonOperasional.tanggal)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Jumlah (Awal):</span>
+                    <span className="font-medium text-right">
+                      {formatRupiah(plan.kasbonOperasional.jumlah)}
+                    </span>
+                  </div>
+                  {plan.kasbonOperasional.total_pengeluaran != null && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <span className="text-muted-foreground">Total Pengeluaran:</span>
+                      <span className="font-medium text-right">
+                        {formatRupiah(plan.kasbonOperasional.total_pengeluaran)}
+                      </span>
+                    </div>
+                  )}
+                  {plan.kasbonOperasional.sisa_uang != null && (
+                    <div className="grid grid-cols-2 gap-1">
+                      <span className="text-muted-foreground">Sisa Uang:</span>
+                      <span className="font-medium text-right text-emerald-600">
+                        {formatRupiah(plan.kasbonOperasional.sisa_uang)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-1">
+                    <span className="text-muted-foreground">Keterangan:</span>
+                    <span className="font-medium text-right">
+                      {plan.kasbonOperasional.keterangan || "-"}
+                    </span>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </section>
+      )}
+
+      {teamMembers.length > 0 && (
+        <ItemsTable
+          title="Tim Anggota Plan"
+          head={["Nama Karyawan", "Role", "Status"]}
+        >
+          {teamMembers.map((member, index) => (
+            <TableRow key={member.id_anggota ?? index}>
+              <TableCell className="font-medium">
+                {member.karyawan?.nama ?? `Karyawan #${member.id_karyawan}`}
+              </TableCell>
+              <TableCell>{member.role || "-"}</TableCell>
+              <TableCell>
+                {member.is_primary ? (
+                  <Badge variant="default">Primary</Badge>
+                ) : (
+                  <Badge variant="outline">Anggota</Badge>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+        </ItemsTable>
+      )}
 
       <ItemsTable
         title="Rencana Outlet"
@@ -98,6 +272,13 @@ export function PlanDetailPage() {
           </TableRow>
         ))}
       </ItemsTable>
+
+      <KasbonTerpaduForm
+        plan={plan}
+        open={kasbonTerpaduOpen}
+        onOpenChange={setKasbonTerpaduOpen}
+        onSuccess={() => void refetch()}
+      />
     </div>
   );
 }
@@ -188,7 +369,7 @@ function StatusControl({ plan }: { plan: Plan }) {
         title={`Ubah status ke ${next ? STATUS_LABEL[next] : ""}?`}
         description={
           next === "BATAL"
-            ? "Plan yang dibatalkan tidak bisa diubah statusnya atau direvisi lagi."
+            ? "Membatalkan Plan akan secara otomatis membatalkan seluruh muat barang (Produk Out), faktur penjualan (Invoice), retur, dan stok terkait."
             : `Status rencana #${plan.id_rencana} akan diubah dari ${STATUS_LABEL[plan.status]}.`
         }
         confirmLabel="Ubah Status"

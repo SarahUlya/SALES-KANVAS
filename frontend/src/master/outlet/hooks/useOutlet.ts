@@ -1,6 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { Outlet, OutletPayload } from "../types/outlet.types";
+import type {
+  Outlet,
+  OutletCreatePayload,
+  OutletUpdatePayload,
+} from "../types/outlet.types";
 
 const URL = "/master/outlet";
 const KEY = ["master", "outlet"];
@@ -16,11 +20,24 @@ export function useSaveOutlet() {
   const qc = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id_outlet, ...payload }: OutletPayload & { id_outlet?: number }) =>
-      api<Outlet>(id_outlet ? `${URL}/${id_outlet}` : URL, {
-        method: id_outlet ? "PATCH" : "POST",
-        body: JSON.stringify(payload),
-      }),
+    mutationFn: (
+      variables:
+        | OutletCreatePayload
+        | (OutletUpdatePayload & { id_outlet: number }),
+    ) => {
+      if ("id_outlet" in variables) {
+        const { id_outlet, ...payload } = variables;
+        return api<Outlet>(`${URL}/${id_outlet}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+      }
+
+      return api<Outlet>(URL, {
+        method: "POST",
+        body: JSON.stringify(variables),
+      });
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
   });
 }

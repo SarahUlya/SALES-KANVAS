@@ -3,7 +3,7 @@ import { api } from "@/lib/api";
 import type {
   ProdukHarga,
   ProdukHargaPayload,
-  UpdateProdukHargaPayload,
+  UpdateProdukHargaForProductPayload,
 } from "../types/produkHarga.types";
 
 const URL = "/produk-harga";
@@ -21,7 +21,7 @@ export function useCreateProdukHarga() {
 
   return useMutation({
     mutationFn: (payload: ProdukHargaPayload) =>
-      api<ProdukHarga>(URL, {
+      api<ProdukHarga[]>(URL, {
         method: "POST",
         body: JSON.stringify(payload),
       }),
@@ -29,28 +29,18 @@ export function useCreateProdukHarga() {
   });
 }
 
-export function useUpdateProdukHarga() {
+export function useUpdateProdukHargaForProduct() {
   const qc = useQueryClient();
 
   return useMutation({
     mutationFn: ({
-      id_produk_harga,
+      id_produk,
       ...payload
-    }: UpdateProdukHargaPayload & { id_produk_harga: number }) =>
-      api<ProdukHarga>(`${URL}/${id_produk_harga}`, {
-        method: "PATCH",
+    }: UpdateProdukHargaForProductPayload & { id_produk: number }) =>
+      api<ProdukHarga[]>(`${URL}/produk/${id_produk}`, {
+        method: "PUT",
         body: JSON.stringify(payload),
       }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
-  });
-}
-
-export function useDeleteProdukHarga() {
-  const qc = useQueryClient();
-
-  return useMutation({
-    mutationFn: (id_produk_harga: number) =>
-      api(`${URL}/${id_produk_harga}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
   });
 }

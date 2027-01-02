@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -36,6 +35,17 @@ export class KartuPiutangOutletController {
   constructor(
     private readonly kartuPiutangOutletService: KartuPiutangOutletService,
   ) { }
+
+  @Get('summary')
+  @ApiOperation({ summary: 'Mengambil ringkasan Kartu Piutang per Invoice KREDIT' })
+  @ApiResponse({ status: 200, description: 'Berhasil mengambil ringkasan Kartu Piutang' })
+  @ApiResponse({ status: 401, description: 'Tidak terautentikasi' })
+  @ApiResponse({ status: 403, description: 'Tidak memiliki izin' })
+  @RequirePermission('kartu-piutang:read')
+  @ResponseMessage('Summary Kartu Piutang')
+  getSummary() {
+    return this.kartuPiutangOutletService.getSummary();
+  }
 
   @Post()
   @ApiOperation({ summary: 'Membuat Kartu Piutang' })

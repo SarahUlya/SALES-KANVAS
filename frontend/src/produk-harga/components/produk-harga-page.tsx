@@ -1,52 +1,93 @@
 import { useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus } from "lucide-react";
-import { toast } from "sonner";
 import { usePermission } from "@/auth/hooks/usePermission";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DataTable } from "@/components/shared/data-table";
 import { RowActions } from "@/components/shared/row-actions";
 import { SearchInput } from "@/components/shared/search-input";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/errors";
 import { formatRupiah } from "@/lib/format";
-import {
-  useDeleteProdukHarga,
-  useProdukHargaList,
-} from "../hooks/useProdukHarga";
-import type { ProdukHarga } from "../types/produkHarga.types";
+import { useProdukHargaList } from "../hooks/useProdukHarga";
 import { ProdukHargaForm } from "./produk-harga-form";
+
+type ProductPriceRow = {
+  id_produk: number;
+  nama_produk: string;
+  prices: Array<{ nama_tipe: string; harga: string | number; is_active: boolean }>;
+};
 
 export function ProdukHargaPage() {
   const { data = [], isLoading, isError } = useProdukHargaList();
-  const remove = useDeleteProdukHarga();
   const canWrite = usePermission()("produk-harga:write");
 
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<ProdukHarga | null>(null);
-  const [deleting, setDeleting] = useState<ProdukHarga | null>(null);
+  const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
 
-  const openForm = (row: ProdukHarga | null) => {
-    setEditing(row);
+  const openForm = (productId: number | null) => {
+    setSelectedProductId(productId);
     setFormOpen(true);
   };
 
-  const columns: ColumnDef<ProdukHarga>[] = [
+  // Group by product
+  const groupedMap = new Map<
+    number,
+    { id_produk: number; nama_produk: string; prices: Map<number, { nama_tipe: string; harga: string | number; is_active: boolean }> }
+  >();
+
+  data.forEach((ph) => {
+    if (!groupedMap.has(ph.id_produk)) {
+      groupedMap.set(ph.id_produk, {
+        id_produk: ph.id_produk,
+        nama_produk: ph.produk?.nama_produk ?? `Produk #${ph.id_produk}`,
+        prices: new Map(),
+      });
+    }
+    if (ph.tipeHarga) {
+      groupedMap.get(ph.id_produk)?.prices.set(ph.id_tipe_harga, {
+        nama_tipe: ph.tipeHarga.nama_tipe,
+        harga: ph.harga,
+        is_active: ph.tipeHarga.is_active,
+      });
+    }
+  });
+
+  const tableData: ProductPriceRow[] = Array.from(groupedMap.values()).map((g) => ({
+    id_produk: g.id_produk,
+    nama_produk: g.nama_produk,
+    prices: Array.from(g.prices.values()),
+  }));
+
+  const columns: ColumnDef<ProductPriceRow>[] = [
     {
-      accessorKey: "produk.nama_produk",
+      accessorKey: "nama_produk",
       header: "Produk",
-      cell: ({ row }) => row.original.produk?.nama_produk ?? "-",
+      cell: ({ row }) => (
+        <span className="font-medium">{row.original.nama_produk}</span>
+      ),
     },
     {
-      accessorKey: "tipeHarga.nama_tipe",
-      header: "Tipe Harga",
-      cell: ({ row }) => row.original.tipeHarga?.nama_tipe ?? "-",
-    },
-    {
-      accessorKey: "harga",
-      header: "Harga",
-      cell: ({ row }) => formatRupiah(row.original.harga),
+      id: "daftar_harga",
+      header: "Daftar Harga",
+      cell: ({ row }) => {
+        const prices = row.original.prices;
+        if (!prices.length) return <span className="text-muted-foreground">-</span>;
+        return (
+          <div className="flex flex-wrap gap-1.5">
+            {prices.map((p, idx) => (
+              <span
+                key={idx}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs ${
+                  p.is_active ? "bg-background" : "bg-muted/50 text-muted-foreground"
+                }`}
+              >
+                <strong>{p.nama_tipe}:</strong> {formatRupiah(p.harga)}
+                {!p.is_active && <span className="text-[10px]">(Nonaktif)</span>}
+              </span>
+            ))}
+          </div>
+        );
+      },
     },
     ...(canWrite
       ? [
@@ -55,11 +96,10 @@ export function ProdukHargaPage() {
             header: "Aksi",
             cell: ({ row }) => (
               <RowActions
-                onEdit={() => openForm(row.original)}
-                onDelete={() => setDeleting(row.original)}
+                onEdit={() => openForm(row.original.id_produk)}
               />
             ),
-          } satisfies ColumnDef<ProdukHarga>,
+          } satisfies ColumnDef<ProductPriceRow>,
         ]
       : []),
   ];
@@ -68,20 +108,20 @@ export function ProdukHargaPage() {
     <>
       <DataTable
         columns={columns}
-        data={data}
+        data={tableData}
         isLoading={isLoading}
         isError={isError}
         globalFilter={search}
         toolbar={
           <>
             <SearchInput
-              placeholder="Cari produk atau tipe harga…"
+              placeholder="Cari produk…"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
             {canWrite && (
               <Button className="ml-auto" onClick={() => openForm(null)}>
-                <Plus /> Tambah
+                <Plus /> Tambah Harga Produk
               </Button>
             )}
           </>
@@ -89,28 +129,10 @@ export function ProdukHargaPage() {
       />
 
       <ProdukHargaForm
-        key={editing?.id_produk_harga ?? "new"}
+        key={selectedProductId ?? "new"}
         open={formOpen}
         onOpenChange={setFormOpen}
-        produkHarga={editing}
-      />
-
-      <ConfirmDialog
-        open={!!deleting}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        title="Hapus harga produk?"
-        description={`${deleting?.produk?.nama_produk ?? "Harga produk ini"} — ${deleting?.tipeHarga?.nama_tipe ?? ""} akan dihapus.`}
-        isPending={remove.isPending}
-        onConfirm={() =>
-          deleting &&
-          remove.mutate(deleting.id_produk_harga, {
-            onSuccess: () => {
-              toast.success("Harga produk dihapus");
-              setDeleting(null);
-            },
-            onError: (error) => toast.error(errorMessage(error)),
-          })
-        }
+        selectedProductId={selectedProductId}
       />
     </>
   );

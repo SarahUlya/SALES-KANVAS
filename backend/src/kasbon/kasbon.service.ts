@@ -14,6 +14,15 @@ import { lockPlanForUpdate } from '../plan/plan-lock.helper';
 export class KasbonService {
   constructor(private readonly prisma: PrismaService) { }
 
+  private readonly includeRelations = {
+    karyawan: true,
+    rencanaKanvas: {
+      include: {
+        wilayahKanvas: true,
+      },
+    },
+  };
+
   async createTerpadu(dto: CreateKasbonTerpaduDto) {
     return this.prisma.$transaction(async (tx) => {
       await lockPlanForUpdate(tx, dto.id_rencana);
@@ -107,7 +116,9 @@ export class KasbonService {
         },
         include: {
           karyawan: true,
-          rencanaKanvas: true,
+          rencanaKanvas: {
+            include: { wilayahKanvas: true },
+          },
           detailKasbonProduk: {
             include: { produk: true },
           },
@@ -125,10 +136,7 @@ export class KasbonService {
           keterangan: dto.kasbonOperasional.keterangan,
           status: 'DRAFT',
         },
-        include: {
-          karyawan: true,
-          rencanaKanvas: true,
-        },
+        include: this.includeRelations,
       });
 
       return { kasbonProduk, kasbonOperasional };
@@ -153,29 +161,20 @@ export class KasbonService {
         keterangan: dto.keterangan,
         status: 'DRAFT',
       },
-      include: {
-        karyawan: true,
-        rencanaKanvas: true,
-      },
+      include: this.includeRelations,
     });
   }
 
   findAll() {
     return this.prisma.kasbonOperasional.findMany({
-      include: {
-        karyawan: true,
-        rencanaKanvas: true,
-      },
+      include: this.includeRelations,
     });
   }
 
   async findOne(id: number) {
     const kasbon = await this.prisma.kasbonOperasional.findUnique({
       where: { id_kasbon_operasional: id },
-      include: {
-        karyawan: true,
-        rencanaKanvas: true,
-      },
+      include: this.includeRelations,
     });
 
     if (!kasbon) {
@@ -215,10 +214,7 @@ export class KasbonService {
 
       const kasbon = await tx.kasbonOperasional.findUnique({
         where: { id_kasbon_operasional: id },
-        include: {
-          karyawan: true,
-          rencanaKanvas: true,
-        },
+        include: this.includeRelations,
       });
 
       if (!kasbon) {
@@ -250,10 +246,7 @@ export class KasbonService {
             keterangan: updateKasbonDto.keterangan,
           }),
         },
-        include: {
-          karyawan: true,
-          rencanaKanvas: true,
-        },
+        include: this.includeRelations,
       });
     });
   }
@@ -288,10 +281,7 @@ export class KasbonService {
 
       const kasbon = await tx.kasbonOperasional.findUnique({
         where: { id_kasbon_operasional: id },
-        include: {
-          karyawan: true,
-          rencanaKanvas: true,
-        },
+        include: this.includeRelations,
       });
 
       if (!kasbon) {
@@ -339,10 +329,7 @@ export class KasbonService {
 
       return tx.kasbonOperasional.findUnique({
         where: { id_kasbon_operasional: id },
-        include: {
-          karyawan: true,
-          rencanaKanvas: true,
-        },
+        include: this.includeRelations,
       });
     });
   }

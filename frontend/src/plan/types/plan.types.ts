@@ -23,6 +23,57 @@ export type PlanOutlet = PlanOutletPayload & {
   outlet: Outlet | null;
 };
 
+export type PlanMemberPayload = {
+  id_karyawan: number;
+  role: string;
+  is_primary?: boolean;
+};
+
+export type PlanMember = PlanMemberPayload & {
+  id_anggota?: number;
+  id_rencana?: number;
+  karyawan: Employee | null;
+};
+
+export type PlanKasbonProdukDetail = {
+  id_detail_kasbon: number;
+  id_produk: number;
+  qty: number;
+  produk?: {
+    id_produk: number;
+    nama_produk?: string;
+  };
+};
+
+export type PlanKasbonProduk = {
+  id_kasbon_produk: number;
+  id_karyawan: number;
+  tanggal: string;
+  status: string;
+  keterangan: string | null;
+  karyawan?: {
+    id_karyawan: number;
+    nama?: string;
+  };
+  detailKasbonProduk?: PlanKasbonProdukDetail[];
+};
+
+export type PlanKasbonOperasional = {
+  id_kasbon_operasional: number;
+  id_karyawan: number;
+  tanggal: string;
+  jumlah: string | number;
+  total_pengeluaran?: string | number | null;
+  sisa_uang?: string | number | null;
+  tanggal_settlement?: string | null;
+  status: string;
+  keterangan: string | null;
+  karyawan?: {
+    id_karyawan: number;
+    nama?: string;
+  };
+};
+
 export type Plan = {
   id_rencana: number;
   id_karyawan: number;
@@ -33,11 +84,14 @@ export type Plan = {
   karyawan: Employee | null;
   kendaraan: Vehicle | null;
   wilayahKanvas: MarketArea | null;
+  anggota?: PlanMember[];
   detailRencana: PlanOutlet[];
+  kasbonProduk?: PlanKasbonProduk | null;
+  kasbonOperasional?: PlanKasbonOperasional | null;
 };
 
 export type PlanPayload = {
-  id_karyawan: number;
+  anggota: PlanMemberPayload[];
   id_kendaraan: number;
   id_wilayah: number;
   tanggal: string;

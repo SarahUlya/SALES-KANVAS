@@ -10,10 +10,16 @@ export type ProdukHarga = {
   tipeHarga: TipeHarga;
 };
 
-export type ProdukHargaPayload = {
-  id_produk: number;
+export type ProdukHargaItemPayload = {
   id_tipe_harga: number;
   harga: number;
 };
 
-export type UpdateProdukHargaPayload = Partial<ProdukHargaPayload>;
+export type ProdukHargaPayload = {
+  id_produk: number;
+  daftar_harga: ProdukHargaItemPayload[];
+};
+
+export type UpdateProdukHargaForProductPayload = {
+  daftar_harga: ProdukHargaItemPayload[];
+};

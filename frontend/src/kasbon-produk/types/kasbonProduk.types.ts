@@ -1,4 +1,3 @@
-
 export type DetailKasbonProdukPayload = {
   id_produk: number;
   qty: number;
@@ -25,6 +24,7 @@ export type DetailKasbonProduk = {
 
 export type KasbonProduk = {
   id_kasbon_produk: number;
+  id_rencana?: number | null;
   id_karyawan: number;
   tanggal: string;
   status: string;
@@ -34,4 +34,39 @@ export type KasbonProduk = {
     id_karyawan: number;
     nama?: string;
   };
+  rencanaKanvas?: {
+    id_rencana: number;
+    tanggal?: string | null;
+    wilayahKanvas?: {
+      nama_wilayah?: string | null;
+    } | null;
+  } | null;
+};
+
+export type KasbonTerpaduPayload = {
+  id_rencana: number;
+  kasbonProduk: {
+    id_karyawan: number;
+    tanggal: string;
+    keterangan?: string;
+    detailKasbonProduk: Array<{
+      id_produk: number;
+      qty: number;
+    }>;
+  };
+  kasbonOperasional: {
+    id_karyawan: number;
+    tanggal: string;
+    jumlah: number;
+    keterangan?: string;
+  };
+};
+
+export type OnloadingKasbonProdukPayload = {
+  id_gudang: number;
+};
+
+export type KasbonTerpaduResponse = {
+  kasbonProduk: KasbonProduk;
+  kasbonOperasional: import("@/kasbon-operasional/types/kasbonOperasional.types").KasbonOperasional;
 };

@@ -51,7 +51,6 @@ export function KasbonOperasionalForm({
         tanggal: text(fd, "tanggal"),
         jumlah: num(fd, "jumlah"),
         keterangan: text(fd, "keterangan") || null,
-        status: text(fd, "status"),
       },
       {
         onSuccess: () => {
@@ -150,22 +149,6 @@ export function KasbonOperasionalForm({
             maxLength={255}
             defaultValue={kasbon?.keterangan ?? ""}
             aria-invalid={!!errors.keterangan}
-          />
-        </FormField>
-
-        <FormField
-          label="Status"
-          htmlFor="status"
-          required
-          error={errors.status}
-        >
-          <Input
-            id="status"
-            name="status"
-            required
-            maxLength={20}
-            defaultValue={kasbon?.status ?? ""}
-            aria-invalid={!!errors.status}
           />
         </FormField>
 

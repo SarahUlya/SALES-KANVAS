@@ -1,31 +1,28 @@
 import { useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
-import { Plus } from "lucide-react";
-import { toast } from "sonner";
+import { Plus, Receipt } from "lucide-react";
 import { usePermission } from "@/auth/hooks/usePermission";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DataTable } from "@/components/shared/data-table";
 import { RowActions } from "@/components/shared/row-actions";
 import { SearchInput } from "@/components/shared/search-input";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/errors";
 import { formatDate, formatRupiah } from "@/lib/format";
-import {
-  useDeleteKasbonOperasional,
-  useKasbonOperasional,
-} from "../hooks/useKasbonOperasional";
+import { useKasbonOperasional } from "../hooks/useKasbonOperasional";
 import type { KasbonOperasional } from "../types/kasbonOperasional.types";
 import { KasbonOperasionalForm } from "./kasbon-operasional-form";
+import { KasbonOperasionalDetailModal } from "./kasbon-operasional-detail-modal";
+import { KasbonOperasionalSettlementModal } from "./kasbon-operasional-settlement-modal";
 
 export function KasbonOperasionalPage() {
-  const { data = [], isLoading, isError } = useKasbonOperasional();
-  const remove = useDeleteKasbonOperasional();
+  const { data = [], isLoading, isError, refetch } = useKasbonOperasional();
   const canWrite = usePermission()("kasbon-operasional:write");
 
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<KasbonOperasional | null>(null);
-  const [deleting, setDeleting] = useState<KasbonOperasional | null>(null);
+  const [selected, setSelected] = useState<KasbonOperasional | null>(null);
+  const [settling, setSettling] = useState<KasbonOperasional | null>(null);
 
   const openForm = (kasbon: KasbonOperasional | null) => {
     setEditing(kasbon);
@@ -53,17 +50,40 @@ export function KasbonOperasionalPage() {
       header: "Keterangan",
       cell: ({ row }) => row.original.keterangan || "-",
     },
-    { accessorKey: "status", header: "Status" },
+    {
+      accessorKey: "status",
+      header: "Status",
+      cell: ({ row }) => <Badge variant="outline">{row.original.status}</Badge>,
+    },
     ...(canWrite
       ? [
           {
             id: "actions",
-            cell: ({ row }) => (
-              <RowActions
-                onEdit={() => openForm(row.original)}
-                onDelete={() => setDeleting(row.original)}
-              />
-            ),
+            cell: ({ row }) => {
+              const item = row.original;
+              const isDraftOrRevisi =
+                item.status === "DRAFT" || item.status === "REVISI";
+
+              return (
+                <div className="flex items-center justify-end gap-1">
+                  {isDraftOrRevisi && canWrite && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSettling(item)}
+                      title="Settlement Kasbon"
+                    >
+                      <Receipt className="h-3.5 w-3.5 text-amber-600" />
+                      <span className="hidden sm:inline">Settle</span>
+                    </Button>
+                  )}
+                  <RowActions
+                    onView={() => setSelected(item)}
+                    onEdit={isDraftOrRevisi ? () => openForm(item) : undefined}
+                  />
+                </div>
+              );
+            },
           } satisfies ColumnDef<KasbonOperasional>,
         ]
       : []),
@@ -100,22 +120,15 @@ export function KasbonOperasionalPage() {
         kasbon={editing}
       />
 
-      <ConfirmDialog
-        open={!!deleting}
-        onOpenChange={(isOpen) => !isOpen && setDeleting(null)}
-        title="Hapus kasbon operasional?"
-        description={`Kasbon tanggal ${formatDate(deleting?.tanggal)} akan dihapus.`}
-        isPending={remove.isPending}
-        onConfirm={() =>
-          deleting &&
-          remove.mutate(deleting.id_kasbon_operasional, {
-            onSuccess: () => {
-              toast.success("Kasbon operasional dihapus");
-              setDeleting(null);
-            },
-            onError: (err) => toast.error(errorMessage(err)),
-          })
-        }
+      <KasbonOperasionalDetailModal
+        kasbon={selected}
+        onOpenChange={(open) => !open && setSelected(null)}
+      />
+
+      <KasbonOperasionalSettlementModal
+        kasbon={settling}
+        onOpenChange={(open) => !open && setSettling(null)}
+        onSuccess={() => void refetch()}
       />
     </>
   );

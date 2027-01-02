@@ -5,5 +5,6 @@ import { ReturController } from './retur.controller';
 @Module({
   controllers: [ReturController],
   providers: [ReturService],
+  exports: [ReturService],
 })
 export class ReturModule {}

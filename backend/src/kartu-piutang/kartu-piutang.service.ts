@@ -141,6 +141,55 @@ export class KartuPiutangOutletService {
     return piutang;
   }
 
+  async getSummary() {
+    const kreditInvoices = await this.prisma.invoiceOutlet.findMany({
+      where: { status: 'KREDIT' },
+      include: {
+        outlet: true,
+        rencanaKanvas: true,
+        pembayaranInvoice: {
+          orderBy: { tanggal: 'asc' },
+        },
+      },
+      orderBy: { id_invoice: 'desc' },
+    });
+
+    return kreditInvoices.map((inv) => {
+      const totalTagihan = Number(inv.total);
+      const totalPembayaran = inv.pembayaranInvoice.reduce(
+        (sum, p) => sum + Number(p.jumlah),
+        0,
+      );
+      const sisaPiutang = Math.max(0, totalTagihan - totalPembayaran);
+
+      let statusPembayaran = 'BELUM BAYAR';
+      if (totalPembayaran >= totalTagihan && totalTagihan > 0) {
+        statusPembayaran = 'LUNAS';
+      } else if (totalPembayaran > 0) {
+        statusPembayaran = 'DIBAYAR SEBAGIAN';
+      }
+
+      return {
+        id_invoice: inv.id_invoice,
+        tanggal: inv.tanggal,
+        id_outlet: inv.id_outlet,
+        outlet: inv.outlet,
+        id_rencana: inv.id_rencana,
+        rencanaKanvas: inv.rencanaKanvas,
+        total_tagihan: totalTagihan,
+        total_pembayaran: totalPembayaran,
+        sisa_piutang: sisaPiutang,
+        status_pembayaran: statusPembayaran,
+        riwayat_pembayaran: inv.pembayaranInvoice.map((p) => ({
+          id_pembayaran: p.id_pembayaran,
+          tanggal: p.tanggal,
+          jumlah: Number(p.jumlah),
+          metode: p.metode,
+        })),
+      };
+    });
+  }
+
   async update(
     id: number,
     dto: UpdateKartuPiutangOutletDto,

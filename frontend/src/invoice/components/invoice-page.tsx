@@ -1,17 +1,14 @@
 import { useState } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Plus, RefreshCw } from "lucide-react";
-import { toast } from "sonner";
 import { usePermission } from "@/auth/hooks/usePermission";
-import { ConfirmDialog } from "@/components/shared/confirm-dialog";
 import { DataTable } from "@/components/shared/data-table";
 import { RowActions } from "@/components/shared/row-actions";
 import { SearchInput } from "@/components/shared/search-input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { errorMessage } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
-import { useDeleteInvoice, useInvoiceList } from "../hooks/useInvoice";
+import { useInvoiceList } from "../hooks/useInvoice";
 import type { Invoice } from "../types/invoice.types";
 import { InvoiceDetail } from "./invoice-detail";
 import { InvoiceForm } from "./invoice-form";
@@ -31,19 +28,18 @@ function money(value: number | string | null | undefined) {
 
 export function InvoicePage() {
   const {
-    data = [],
+    data: invoiceData,
     isLoading,
     isError,
     refetch,
     isFetching,
   } = useInvoiceList();
-  const remove = useDeleteInvoice();
   const canWrite = usePermission()("invoice:write");
   const [search, setSearch] = useState("");
   const [formOpen, setFormOpen] = useState(false);
   const [selected, setSelected] = useState<Invoice | null>(null);
-  const [editing, setEditing] = useState<Invoice | null>(null);
-  const [deleting, setDeleting] = useState<Invoice | null>(null);
+
+  const data = invoiceData ?? [];
 
   const columns: ColumnDef<Invoice>[] = [
     { accessorKey: "id_invoice", header: "ID Invoice" },
@@ -72,18 +68,7 @@ export function InvoicePage() {
       id: "actions",
       header: "Aksi",
       cell: ({ row }) => (
-        <RowActions
-          onView={() => setSelected(row.original)}
-          {...(canWrite
-            ? {
-                onEdit: () => {
-                  setEditing(row.original);
-                  setFormOpen(true);
-                },
-                onDelete: () => setDeleting(row.original),
-              }
-            : {})}
-        />
+        <RowActions onView={() => setSelected(row.original)} />
       ),
     },
   ];
@@ -108,12 +93,7 @@ export function InvoicePage() {
             Refresh
           </Button>
           {canWrite && (
-            <Button
-              onClick={() => {
-                setEditing(null);
-                setFormOpen(true);
-              }}
-            >
+            <Button onClick={() => setFormOpen(true)}>
               <Plus /> Tambah Invoice
             </Button>
           )}
@@ -136,31 +116,13 @@ export function InvoicePage() {
       />
 
       <InvoiceForm
-        key={`${editing?.id_invoice ?? "new"}-${formOpen}`}
+        key={formOpen ? "open" : "closed"}
         open={formOpen}
         onOpenChange={setFormOpen}
-        invoice={editing}
       />
       <InvoiceDetail
         invoice={selected}
         onOpenChange={(open) => !open && setSelected(null)}
-      />
-      <ConfirmDialog
-        open={!!deleting}
-        onOpenChange={(open) => !open && setDeleting(null)}
-        title="Hapus invoice?"
-        description={`Invoice #${deleting?.id_invoice ?? ""} akan dihapus.`}
-        isPending={remove.isPending}
-        onConfirm={() =>
-          deleting &&
-          remove.mutate(deleting.id_invoice, {
-            onSuccess: () => {
-              toast.success("Invoice dihapus");
-              setDeleting(null);
-            },
-            onError: (error) => toast.error(errorMessage(error)),
-          })
-        }
       />
     </div>
   );

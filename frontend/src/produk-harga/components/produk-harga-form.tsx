@@ -1,4 +1,4 @@
-import { useState, type SubmitEvent } from "react";
+import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { FormField } from "@/components/shared/form-field";
 import { Modal } from "@/components/shared/modal";
@@ -6,29 +6,32 @@ import { SelectInput } from "@/components/shared/select-input";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import { useProducts } from "@/master/product/hooks/useProduct";
 import { useTipeHargaList } from "@/master/tipe-harga/hooks/useTipeHarga";
 import { errorMessage } from "@/lib/errors";
 import { fieldErrors, type FieldErrors } from "@/lib/form";
 import {
   useCreateProdukHarga,
-  useUpdateProdukHarga,
+  useUpdateProdukHargaForProduct,
+  useProdukHargaList,
 } from "../hooks/useProdukHarga";
-import type { ProdukHarga } from "../types/produkHarga.types";
 
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  produkHarga: ProdukHarga | null;
+  selectedProductId?: number | null;
 };
 
 export function ProdukHargaForm({
   open,
   onOpenChange,
-  produkHarga,
+  selectedProductId,
 }: Props) {
   const create = useCreateProdukHarga();
-  const update = useUpdateProdukHarga();
+  const updateForProduct = useUpdateProdukHargaForProduct();
+  const { data = [] } = useProdukHargaList();
+
   const {
     data: products = [],
     isLoading: productsLoading,
@@ -39,58 +42,118 @@ export function ProdukHargaForm({
     isLoading: tipeHargasLoading,
     isError: tipeHargasError,
   } = useTipeHargaList();
+
+  const [productId, setProductId] = useState<string>("");
+  const [prices, setPrices] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<FieldErrors>({});
+
   const optionsLoading = productsLoading || tipeHargasLoading;
   const optionsError = productsError || tipeHargasError;
-  const isPending = create.isPending || update.isPending;
+  const isPending = create.isPending || updateForProduct.isPending;
+
+  useEffect(() => {
+    if (open) {
+      if (selectedProductId) {
+        setProductId(String(selectedProductId));
+        const priceMap: Record<string, string> = {};
+        data
+          .filter((ph) => ph.id_produk === selectedProductId)
+          .forEach((ph) => {
+            priceMap[String(ph.id_tipe_harga)] = String(ph.harga);
+          });
+        setPrices(priceMap);
+      } else {
+        setProductId("");
+        setPrices({});
+      }
+      setErrors({});
+    }
+  }, [open, selectedProductId, data]);
+
+  const handleProductChange = (val: string) => {
+    setProductId(val);
+    const prodIdNum = Number(val);
+    const priceMap: Record<string, string> = {};
+    data
+      .filter((ph) => ph.id_produk === prodIdNum)
+      .forEach((ph) => {
+        priceMap[String(ph.id_tipe_harga)] = String(ph.harga);
+      });
+    setPrices(priceMap);
+  };
+
+  const handlePriceChange = (idTipeHarga: number, val: string) => {
+    setPrices((prev) => ({
+      ...prev,
+      [idTipeHarga]: val,
+    }));
+  };
 
   const handleOpenChange = (isOpen: boolean) => {
-    if (!isOpen) setErrors({});
+    if (!isOpen) {
+      setErrors({});
+      setProductId("");
+      setPrices({});
+    }
     onOpenChange(isOpen);
   };
 
-  function onSubmit(event: SubmitEvent<HTMLFormElement>) {
+  function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
     setErrors({});
 
-    const id_produk = Number(formData.get("id_produk"));
-    const id_tipe_harga = Number(formData.get("id_tipe_harga"));
-    const hargaValue = String(formData.get("harga") ?? "").trim();
-    const harga = Number(hargaValue);
-
+    const id_produk = Number(productId);
     if (!Number.isInteger(id_produk) || id_produk <= 0) {
       setErrors({ id_produk: "Pilih produk yang valid." });
       return;
     }
-    if (!Number.isInteger(id_tipe_harga) || id_tipe_harga <= 0) {
-      setErrors({ id_tipe_harga: "Pilih tipe harga yang valid." });
-      return;
+
+    // Validasi tipe harga aktif wajib diisi
+    const daftar_harga: Array<{ id_tipe_harga: number; harga: number }> = [];
+    for (const tipe of tipeHargas) {
+      const val = prices[tipe.id_tipe_harga];
+      if (tipe.is_active) {
+        if (val === undefined || val.trim() === "" || Number(val) <= 0) {
+          toast.error(`Harga untuk Tipe Harga aktif "${tipe.nama_tipe}" wajib diisi.`);
+          return;
+        }
+      }
+      if (val !== undefined && val.trim() !== "") {
+        const numVal = Number(val);
+        if (!Number.isFinite(numVal) || numVal <= 0) {
+          toast.error(`Harga untuk "${tipe.nama_tipe}" harus bernilai lebih dari 0.`);
+          return;
+        }
+        daftar_harga.push({
+          id_tipe_harga: tipe.id_tipe_harga,
+          harga: numVal,
+        });
+      }
     }
-    if (hargaValue === "" || !Number.isFinite(harga) || harga < 0) {
-      setErrors({ harga: "Harga harus berupa angka nol atau lebih." });
+
+    if (daftar_harga.length === 0) {
+      toast.error("Minimal isi satu harga produk.");
       return;
     }
 
-    const payload = { id_produk, id_tipe_harga, harga };
-    const onSuccess = () => {
-      toast.success(
-        produkHarga ? "Harga produk diperbarui" : "Harga produk ditambahkan",
-      );
-      handleOpenChange(false);
-    };
-    const onError = (error: Error) => {
-      setErrors(fieldErrors(error));
-      toast.error(errorMessage(error));
+    const isEdit = !!selectedProductId;
+    const callbacks = {
+      onSuccess: () => {
+        toast.success(
+          isEdit ? "Harga produk diperbarui" : "Harga produk ditambahkan",
+        );
+        handleOpenChange(false);
+      },
+      onError: (error: Error) => {
+        setErrors(fieldErrors(error));
+        toast.error(errorMessage(error));
+      },
     };
 
-    if (produkHarga) {
-      update.mutate(
-        { id_produk_harga: produkHarga.id_produk_harga, ...payload },
-        { onSuccess, onError },
-      );
+    if (isEdit) {
+      updateForProduct.mutate({ id_produk, daftar_harga }, callbacks);
     } else {
-      create.mutate(payload, { onSuccess, onError });
+      create.mutate({ id_produk, daftar_harga }, callbacks);
     }
   }
 
@@ -98,10 +161,10 @@ export function ProdukHargaForm({
     <Modal
       open={open}
       onOpenChange={handleOpenChange}
-      title={produkHarga ? "Ubah Produk Harga" : "Tambah Produk Harga"}
-      className="sm:max-w-xl"
+      title={selectedProductId ? "Ubah Harga Produk (Matriks)" : "Tambah Harga Produk (Matriks)"}
+      className="sm:max-w-2xl"
     >
-      <form onSubmit={onSubmit} className="grid gap-4">
+      <form onSubmit={onSubmit} className="grid gap-5">
         <FormField
           label="Produk"
           htmlFor="id_produk"
@@ -111,8 +174,10 @@ export function ProdukHargaForm({
           <SelectInput
             id="id_produk"
             name="id_produk"
+            value={productId}
+            onValueChange={handleProductChange}
             required
-            disabled={optionsLoading || optionsError}
+            disabled={optionsLoading || optionsError || !!selectedProductId}
             placeholder={
               productsError
                 ? "Gagal memuat produk"
@@ -124,55 +189,50 @@ export function ProdukHargaForm({
               value: String(product.id_produk),
               label: product.nama_produk,
             }))}
-            defaultValue={produkHarga?.id_produk.toString()}
             aria-invalid={!!errors.id_produk}
           />
         </FormField>
 
-        <FormField
-          label="Tipe Harga"
-          htmlFor="id_tipe_harga"
-          required
-          error={errors.id_tipe_harga}
-        >
-          <SelectInput
-            id="id_tipe_harga"
-            name="id_tipe_harga"
-            required
-            disabled={optionsLoading || optionsError}
-            placeholder={
-              tipeHargasError
-                ? "Gagal memuat tipe harga"
-                : tipeHargasLoading
-                  ? "Memuat tipe harga…"
-                  : "Pilih tipe harga…"
-            }
-            options={tipeHargas.map((tipeHarga) => ({
-              value: String(tipeHarga.id_tipe_harga),
-              label: tipeHarga.nama_tipe,
-            }))}
-            defaultValue={produkHarga?.id_tipe_harga.toString()}
-            aria-invalid={!!errors.id_tipe_harga}
-          />
-        </FormField>
-
-        <FormField
-          label="Harga"
-          htmlFor="harga"
-          required
-          error={errors.harga}
-        >
-          <Input
-            id="harga"
-            name="harga"
-            type="number"
-            min="0"
-            step="any"
-            required
-            defaultValue={produkHarga?.harga ?? ""}
-            aria-invalid={!!errors.harga}
-          />
-        </FormField>
+        <div className="grid gap-3">
+          <label className="text-sm font-medium">Daftar Harga per Tipe Harga</label>
+          {tipeHargas.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Belum ada Tipe Harga yang tersedia.</p>
+          ) : (
+            <div className="grid gap-3 rounded-lg border p-4">
+              {tipeHargas.map((tipe) => {
+                const isActive = tipe.is_active;
+                return (
+                  <div
+                    key={tipe.id_tipe_harga}
+                    className={`grid gap-2 rounded-md border p-3 sm:grid-cols-[1fr_8rem] sm:items-center ${
+                      !isActive ? "opacity-70 bg-muted/20" : ""
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{tipe.nama_tipe}</span>
+                      <Badge variant={isActive ? "default" : "outline"}>
+                        {isActive ? "Aktif" : "Nonaktif"}
+                      </Badge>
+                    </div>
+                    <div>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="any"
+                        required={isActive}
+                        placeholder={isActive ? "Harga wajib" : "Opsional (Persiapan)"}
+                        value={prices[tipe.id_tipe_harga] ?? ""}
+                        onChange={(e) =>
+                          handlePriceChange(tipe.id_tipe_harga, e.target.value)
+                        }
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {optionsError && (
           <p className="text-sm text-destructive">
@@ -185,11 +245,12 @@ export function ProdukHargaForm({
             type="button"
             variant="outline"
             onClick={() => handleOpenChange(false)}
+            disabled={isPending}
           >
             Batal
           </Button>
-          <Button type="submit" disabled={isPending || optionsLoading || optionsError}>
-            {isPending ? "Menyimpan…" : "Simpan"}
+          <Button type="submit" disabled={isPending || optionsLoading || optionsError || !productId}>
+            {isPending ? "Menyimpan…" : "Simpan Harga"}
           </Button>
         </DialogFooter>
       </form>

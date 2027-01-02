@@ -13,7 +13,12 @@ import { errorMessage } from "@/lib/errors";
 import { fieldErrors, type FieldErrors } from "@/lib/form";
 import { toDateInput } from "@/lib/format";
 import { useBatchProdukInOptions, useCreateProdukIn, useUpdateProdukIn } from "../hooks/useProdukIn";
-import type { DetailProdukInPayload, ProdukIn, ProdukInPayload } from "../types/produkIn.types";
+import type {
+  DetailProdukInPayload,
+  ProdukIn,
+  ProdukInPayload,
+  SourceTypeProdukIn,
+} from "../types/produkIn.types";
 
 type Props = {
   open: boolean;
@@ -45,17 +50,21 @@ export function ProdukInForm({ open, onOpenChange, produkIn }: Props) {
   const [details, setDetails] = useState<DetailRow[]>(() =>
     produkIn?.detailProdukIn.length
       ? produkIn.detailProdukIn.map((detail) => ({
-          key: detail.id_detail_in,
-          id_produk: String(detail.id_produk),
-          id_batch: String(detail.id_batch),
-          qty: String(detail.qty),
-        }))
+        key: detail.id_detail_in,
+        id_produk: String(detail.id_produk),
+        id_batch: String(detail.id_batch),
+        qty: String(detail.qty),
+      }))
       : [newDetail()],
   );
   const [errors, setErrors] = useState<FieldErrors>({});
   const optionsLoading = gudangLoading || productsLoading || batchesLoading;
   const optionsError = gudangError || productsError || batchesError;
   const savePending = create.isPending || update.isPending;
+  const gudangRetur = gudangs.find(
+    (gudang) =>
+      gudang.nama_gudang.trim().toLowerCase() === "gudang retur",
+  );
 
   const handleOpenChange = (isOpen: boolean) => {
     if (!isOpen) setErrors({});
@@ -77,6 +86,10 @@ export function ProdukInForm({ open, onOpenChange, produkIn }: Props) {
       }),
     );
   };
+
+  const [sourceType, setSourceType] = useState<SourceTypeProdukIn>(
+    produkIn?.source_type ?? "PRODUKSI",
+  );
 
   function onSubmit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -141,6 +154,7 @@ export function ProdukInForm({ open, onOpenChange, produkIn }: Props) {
       id_gudang,
       tanggal,
       jenis_transaksi,
+      source_type: sourceType,
       ...(keteranganValue ? { keterangan: keteranganValue } : {}),
       detailProdukIn,
     };
@@ -171,18 +185,61 @@ export function ProdukInForm({ open, onOpenChange, produkIn }: Props) {
       className="sm:max-w-3xl"
     >
       <form onSubmit={onSubmit} className="grid gap-4">
+        <FormField label="Sumber Transaksi" htmlFor="source_type" required>
+          <SelectInput
+            id="source_type"
+            value={sourceType}
+            onValueChange={(value) =>
+              setSourceType(value as SourceTypeProdukIn)
+            }
+            required
+            options={[
+              { value: "PRODUKSI", label: "Produksi" },
+              { value: "TOKO", label: "Toko" },
+              { value: "SALES_KANVAS", label: "Sales Kanvas" },
+            ]}
+          />
+        </FormField>
         <FormField label="Gudang" htmlFor="id_gudang" required error={errors.id_gudang}>
           <SelectInput
+            key={sourceType}
             id="id_gudang"
             name="id_gudang"
             required
-            disabled={optionsLoading || optionsError}
-            placeholder={gudangLoading ? "Memuat gudang…" : gudangError ? "Gagal memuat gudang" : "Pilih gudang…"}
-            options={gudangs.map((gudang) => ({
-              value: String(gudang.id_gudang),
-              label: gudang.nama_gudang,
-            }))}
-            defaultValue={produkIn?.id_gudang.toString()}
+            disabled={
+              optionsLoading ||
+              optionsError ||
+              (sourceType === "SALES_KANVAS" && !gudangRetur)
+            }
+            placeholder={
+              sourceType === "SALES_KANVAS"
+                ? gudangRetur
+                  ? "Gudang Retur"
+                  : "Gudang Retur belum tersedia"
+                : gudangLoading
+                  ? "Memuat gudang…"
+                  : gudangError
+                    ? "Gagal memuat gudang"
+                    : "Pilih gudang…"
+            }
+            options={
+              sourceType === "SALES_KANVAS"
+                ? gudangRetur
+                  ? [{
+                    value: String(gudangRetur.id_gudang),
+                    label: gudangRetur.nama_gudang,
+                  }]
+                  : []
+                : gudangs.map((gudang) => ({
+                  value: String(gudang.id_gudang),
+                  label: gudang.nama_gudang,
+                }))
+            }
+            defaultValue={
+              sourceType === "SALES_KANVAS"
+                ? gudangRetur?.id_gudang.toString()
+                : produkIn?.id_gudang.toString()
+            }
             aria-invalid={!!errors.id_gudang}
           />
         </FormField>

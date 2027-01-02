@@ -1,10 +1,12 @@
+import { useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
   Invoice,
+  InvoiceList,
   InvoicePayload,
   RencanaKanvasList,
-  UpdateInvoicePayload,
+  StokSalesList,
 } from "../types/invoice.types";
 
 const URL = "/invoice";
@@ -13,7 +15,10 @@ const KEY = ["invoice"];
 export function useInvoiceList() {
   return useQuery({
     queryKey: KEY,
-    queryFn: () => api<Invoice[]>(URL),
+    queryFn: async () => {
+      const res = await api<InvoiceList | Invoice[]>(URL);
+      return Array.isArray(res) ? res : (res.items ?? []);
+    },
   });
 }
 
@@ -29,45 +34,54 @@ export function useRencanaInvoiceOptions() {
   return useQuery({
     queryKey: ["plan", "invoice-options"],
     queryFn: () =>
-      api<RencanaKanvasList>("/plan?page=1&limit=100&sortOrder=desc"),
+      api<RencanaKanvasList>("/plan?status=KOMPLIT&page=1&limit=100&sortOrder=desc"),
+  });
+}
+
+export function useStokSalesForPlan(id_rencana: number) {
+  return useQuery({
+    queryKey: ["stok-sales", "plan", id_rencana],
+    queryFn: () =>
+      api<StokSalesList>(
+        `/stok-sales?id_rencana=${id_rencana}&kondisi=NORMAL&limit=100`,
+      ),
+    enabled: id_rencana > 0,
   });
 }
 
 export function useCreateInvoice() {
   const qc = useQueryClient();
+  const pendingRequest = useRef<{ fingerprint: string; key: string } | null>(
+    null,
+  );
 
   return useMutation({
-    mutationFn: (payload: InvoicePayload) =>
-      api<Invoice>(URL, {
+    mutationFn: (payload: InvoicePayload) => {
+      const fingerprint = JSON.stringify(payload);
+      let key =
+        pendingRequest.current?.fingerprint === fingerprint
+          ? pendingRequest.current.key
+          : null;
+      if (!key) {
+        key = crypto.randomUUID();
+        pendingRequest.current = {
+          fingerprint,
+          key,
+        };
+      }
+
+      return api<Invoice>(URL, {
         method: "POST",
+        headers: { "Idempotency-Key": key },
         body: JSON.stringify(payload),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
-  });
-}
-
-export function useUpdateInvoice() {
-  const qc = useQueryClient();
-
-  return useMutation({
-    mutationFn: ({
-      id_invoice,
-      ...payload
-    }: UpdateInvoicePayload & { id_invoice: number }) =>
-      api<Invoice>(`${URL}/${id_invoice}`, {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
-  });
-}
-
-export function useDeleteInvoice() {
-  const qc = useQueryClient();
-
-  return useMutation({
-    mutationFn: (id_invoice: number) =>
-      api(`${URL}/${id_invoice}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: KEY }),
+      });
+    },
+    onSuccess: async (_invoice, payload) => {
+      await qc.invalidateQueries({ queryKey: KEY });
+      await qc.invalidateQueries({ queryKey: ["stok-sales"] });
+      if (pendingRequest.current?.fingerprint === JSON.stringify(payload)) {
+        pendingRequest.current = null;
+      }
+    },
   });
 }
